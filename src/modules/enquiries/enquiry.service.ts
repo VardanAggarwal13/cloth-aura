@@ -3,11 +3,12 @@ import { Types } from "mongoose";
 import { AppError, forbidden, notFound } from "@/lib/errors/app-error";
 import { listQuery, objectId, pageMeta, prefixRegex, sortSpec } from "@/lib/api/pagination";
 import { withTransaction } from "@/lib/database/mongo";
+import { castFilter, lookupOne, pick, type RowOf } from "@/lib/database/lookup";
 import { nextCode } from "@/modules/counters/counter.model";
 import { recordAudit } from "@/modules/audit/audit.service";
 import { Customer } from "@/modules/customers/customer.model";
 import { Employee } from "@/modules/employees/employee.model";
-import { notify } from "@/modules/notifications/notification.service";
+import { notifyLater } from "@/modules/notifications/notification.service";
 import { scopeFilter, scopeFor, type AuthContext } from "@/modules/permissions/permission.service";
 import { loadScoped } from "@/modules/permissions/scoped";
 import type { Scope } from "@/config/permissions";
@@ -49,21 +50,29 @@ export const enquiryListQuery = listQuery(["createdAt", "enquiryNumber", "nextFo
   enquiryType: z.enum(["B2B", "B2C"]).optional(),
 });
 
+const LIST_FIELDS = "enquiryNumber customerId source sourceDetail enquiryType assignedTo status nextFollowUpAt createdAt";
+/** Type-only: the row shape the list returns, so aggregate() results keep the type the pages already use. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
+const rowProbe = () => Enquiry.find({}).select(LIST_FIELDS).lean();
+
 export async function listEnquiries(ctx: AuthContext, scope: Scope, q: z.infer<typeof enquiryListQuery>) {
   const filter: Record<string, unknown> = { ...(await scopeFilter(ctx, scope)) };
   for (const k of ["status", "customerId", "assignedTo", "enquiryType"] as const) if (q[k]) filter[k] = q[k];
   if (q.search) filter.$and = [{ $or: [{ enquiryNumber: prefixRegex(q.search) }] }];
+  // One round-trip: the page of enquiries plus the customer and assignee names (joined after the limit).
   const [rows, total] = await Promise.all([
-    Enquiry.find(filter).select("enquiryNumber customerId source sourceDetail enquiryType assignedTo status nextFollowUpAt createdAt").sort(sortSpec(q)).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    Enquiry.aggregate<RowOf<typeof rowProbe> & { _customer?: { name: string; companyName?: string }; _assignee?: { name: string } }>([
+      { $match: castFilter(Enquiry, filter) },
+      { $sort: sortSpec(q) },
+      { $skip: (q.page - 1) * q.limit },
+      { $limit: q.limit },
+      { $project: pick(LIST_FIELDS) },
+      ...lookupOne(Customer, "customerId", "_customer", "name companyName"),
+      ...lookupOne(Employee, "assignedTo", "_assignee", "name"),
+    ]),
     Enquiry.countDocuments(filter),
   ]);
-  const [customers, emps] = await Promise.all([
-    Customer.find({ _id: { $in: rows.map((r) => r.customerId) } }).select("name companyName customerCode").lean(),
-    Employee.find({ _id: { $in: rows.map((r) => r.assignedTo) } }).select("name").lean(),
-  ]);
-  const cn = new Map(customers.map((c) => [String(c._id), c.companyName || c.name]));
-  const en = new Map(emps.map((e) => [String(e._id), e.name]));
-  return { rows: rows.map((r) => ({ ...r, customerName: cn.get(String(r.customerId)), assignedToName: en.get(String(r.assignedTo)) })), meta: pageMeta(q, total) };
+  return { rows: rows.map(({ _customer, _assignee, ...r }) => ({ ...r, customerName: _customer?.companyName || _customer?.name, assignedToName: _assignee?.name })), meta: pageMeta(q, total) };
 }
 
 export async function getEnquiry(ctx: AuthContext, scope: Scope, id: string) {
@@ -107,7 +116,7 @@ export async function createEnquiry(ctx: AuthContext, input: z.infer<typeof enqu
     await recordAudit({ actorId: ctx.employeeId, action: "enquiry.create", module: "enquiries", entityType: "Enquiry", entityId: e._id, after: { enquiryNumber, customerId: input.customerId, assignedTo } }, session);
     return e.toObject();
   });
-  await notify([assignedTo], { title: "New enquiry assigned", message: `${enquiryNumber} was assigned to you`, type: "enquiry.assigned", entityType: "Enquiry", entityId: enquiry._id }, ctx.employeeId);
+  notifyLater([assignedTo], { title: "New enquiry assigned", message: `${enquiryNumber} was assigned to you`, type: "enquiry.assigned", entityType: "Enquiry", entityId: enquiry._id }, ctx.employeeId);
   return enquiry;
 }
 
@@ -134,7 +143,7 @@ export async function assignEnquiry(ctx: AuthContext, scope: Scope, id: string, 
   await e.save();
   await FollowUp.updateMany({ enquiryId: e._id, status: "pending" }, { assignedTo });
   await recordAudit({ actorId: ctx.employeeId, action: "enquiry.assign", module: "enquiries", entityType: "Enquiry", entityId: e._id, before: { assignedTo: before }, after: { assignedTo: String(assignedTo) } });
-  await notify([assignedTo], { title: "Enquiry assigned to you", message: `${e.enquiryNumber} was assigned to you`, type: "enquiry.assigned", entityType: "Enquiry", entityId: e._id }, ctx.employeeId);
+  notifyLater([assignedTo], { title: "Enquiry assigned to you", message: `${e.enquiryNumber} was assigned to you`, type: "enquiry.assigned", entityType: "Enquiry", entityId: e._id }, ctx.employeeId);
   return e.toObject();
 }
 

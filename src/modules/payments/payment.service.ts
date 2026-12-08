@@ -3,9 +3,10 @@ import { Types } from "mongoose";
 import { AppError, businessRule, notFound } from "@/lib/errors/app-error";
 import { listQuery, objectId, pageMeta, sortSpec } from "@/lib/api/pagination";
 import { withTransaction } from "@/lib/database/mongo";
+import { castFilter, lookupOne, type RowOf } from "@/lib/database/lookup";
 import { nextCode } from "@/modules/counters/counter.model";
 import { recordAudit } from "@/modules/audit/audit.service";
-import { notify } from "@/modules/notifications/notification.service";
+import { notifyLater } from "@/modules/notifications/notification.service";
 import { Order } from "@/modules/orders/order.model";
 import { Customer } from "@/modules/customers/customer.model";
 import type { AuthContext } from "@/modules/permissions/permission.service";
@@ -70,7 +71,7 @@ async function recordOnAccountPayment(ctx: AuthContext, scope: Scope, input: z.i
       await recordAudit({ actorId: ctx.employeeId, action: "payment.create", module: "payments", entityType: "Payment", entityId: p._id, after: { paymentNumber, amount: input.amount, method: input.paymentMethod, customerId: String(customerId), onAccount: true } }, session);
       return p.toObject();
     });
-    await notify([customer.assignedTo, customer.createdBy], { title: "Payment received", message: `₹${(input.amount / 100).toFixed(2)} received from ${customer.companyName || customer.name} (old balance)`, type: "payment.received", entityType: "Payment", entityId: payment._id }, ctx.employeeId);
+    notifyLater([customer.assignedTo, customer.createdBy], { title: "Payment received", message: `₹${(input.amount / 100).toFixed(2)} received from ${customer.companyName || customer.name} (old balance)`, type: "payment.received", entityType: "Payment", entityId: payment._id }, ctx.employeeId);
     return payment;
   } catch (e) {
     if ((e as { code?: number })?.code === 11000) throw new AppError("PAYMENT_ALREADY_PROCESSED", "A payment with this transaction reference was already recorded");
@@ -98,7 +99,7 @@ export async function recordPayment(ctx: AuthContext, scope: Scope, input: z.inf
       return p.toObject();
     });
     const order = await Order.findById(input.orderId).select("assignedTo createdBy orderNumber").lean<{ assignedTo?: Types.ObjectId; createdBy?: Types.ObjectId; orderNumber: string }>();
-    await notify([order?.assignedTo, order?.createdBy], { title: "Payment received", message: `₹${(input.amount / 100).toFixed(2)} received for ${order?.orderNumber}`, type: "payment.received", entityType: "Payment", entityId: payment._id }, ctx.employeeId);
+    notifyLater([order?.assignedTo, order?.createdBy], { title: "Payment received", message: `₹${(input.amount / 100).toFixed(2)} received for ${order?.orderNumber}`, type: "payment.received", entityType: "Payment", entityId: payment._id }, ctx.employeeId);
     return payment;
   } catch (e) {
     if ((e as { code?: number })?.code === 11000) throw new AppError("PAYMENT_ALREADY_PROCESSED", "A payment with this transaction reference was already recorded for this order");
@@ -127,6 +128,9 @@ export async function refundPayment(ctx: AuthContext, scope: Scope, paymentId: s
   });
 }
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
+const rowProbe = () => Payment.find({}).lean();
+
 export async function listPayments(ctx: AuthContext, scope: Scope, q: z.infer<typeof paymentListQuery>) {
   const filter: Record<string, unknown> = {};
   if (scope !== "all" && scope !== "branch") {
@@ -137,21 +141,25 @@ export async function listPayments(ctx: AuthContext, scope: Scope, q: z.infer<ty
   }
   if (q.orderId) filter.orderId = q.orderId;
   for (const k of ["customerId", "paymentMethod"] as const) if (q[k]) filter[k] = q[k];
+  // One round-trip: the page of payments plus the order number and customer name (joined after the limit).
   const [rows, total] = await Promise.all([
-    Payment.find(filter).sort(sortSpec(q)).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    Payment.aggregate<RowOf<typeof rowProbe> & { _order?: { orderNumber: string; customerSnapshot?: { name?: string; companyName?: string } }; _customer?: { name: string; companyName?: string } }>([
+      { $match: castFilter(Payment, filter) },
+      { $sort: sortSpec(q) },
+      { $skip: (q.page - 1) * q.limit },
+      { $limit: q.limit },
+      ...lookupOne(Order, "orderId", "_order", "orderNumber customerSnapshot.name customerSnapshot.companyName"),
+      ...lookupOne(Customer, "customerId", "_customer", "name companyName"),
+    ]),
     Payment.countDocuments(filter),
   ]);
-  const [orders, customers] = await Promise.all([
-    Order.find({ _id: { $in: rows.map((r) => r.orderId).filter(Boolean) } }).select("orderNumber customerSnapshot.name customerSnapshot.companyName").lean(),
-    Customer.find({ _id: { $in: rows.filter((r) => !r.orderId).map((r) => r.customerId) } }).select("name companyName").lean(),
-  ]);
-  const on = new Map(orders.map((o) => [String(o._id), o]));
-  const cn = new Map(customers.map((c) => [String(c._id), c.companyName || c.name]));
   return {
-    rows: rows.map((r) => {
-      const o = r.orderId ? on.get(String(r.orderId)) : undefined;
-      return { ...r, orderNumber: o?.orderNumber, customerName: o ? o.customerSnapshot?.companyName || o.customerSnapshot?.name : cn.get(String(r.customerId)) };
-    }),
+    rows: rows.map(({ _order: o, _customer: c, ...r }) => ({
+      ...r,
+      orderNumber: o?.orderNumber,
+      // An order's own customer snapshot wins; money on account (no order) uses the customer record.
+      customerName: o ? o.customerSnapshot?.companyName || o.customerSnapshot?.name : r.orderId ? undefined : c?.companyName || c?.name,
+    })),
     meta: pageMeta(q, total),
   };
 }

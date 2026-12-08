@@ -2,10 +2,11 @@ import { z } from "zod";
 import { Types } from "mongoose";
 import { AppError, forbidden, notFound } from "@/lib/errors/app-error";
 import { listQuery, objectId, pageMeta, sortSpec } from "@/lib/api/pagination";
+import { castFilter, lookupOne, type RowOf } from "@/lib/database/lookup";
 import { recordAudit } from "@/modules/audit/audit.service";
 import { Customer } from "@/modules/customers/customer.model";
 import { Employee } from "@/modules/employees/employee.model";
-import { notify } from "@/modules/notifications/notification.service";
+import { notifyLater } from "@/modules/notifications/notification.service";
 import { assertAccess, scopeFilter, scopeFor, type AuthContext } from "@/modules/permissions/permission.service";
 import { loadScoped } from "@/modules/permissions/scoped";
 import type { Scope } from "@/config/permissions";
@@ -78,6 +79,9 @@ const IST_OFFSET_MS = 19_800_000;
 /** Start of the current Indian calendar day, as an instant. */
 const startOfTodayIst = (now = new Date()) => new Date(Math.floor((now.getTime() + IST_OFFSET_MS) / 86_400_000) * 86_400_000 - IST_OFFSET_MS);
 
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
+const rowProbe = () => FollowUp.find({}).lean();
+
 export async function listFollowUps(ctx: AuthContext, scope: Scope, q: z.infer<typeof followUpQuery>) {
   const filter: Record<string, unknown> = { ...(await scopeFilter(ctx, scope)) };
   if (q.status) filter.status = q.status;
@@ -103,12 +107,20 @@ export async function listFollowUps(ctx: AuthContext, scope: Scope, q: z.infer<t
   }
   const base = { ...(await scopeFilter(ctx, scope)), status: "pending" };
   const doneFirst = q.view === "done" || q.view === "all";
-  const [rows, total] = await Promise.all([
-    FollowUp.find(filter).sort(sortSpec({ ...q, sortOrder: (q.sortBy === "scheduledAt" || q.sortBy === "expectedDate") && !doneFirst ? "asc" : q.sortOrder })).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
-    FollowUp.countDocuments(filter),
-  ]);
   const scoped = await scopeFilter(ctx, scope);
-  const [dueToday, overdue, groups] = await Promise.all([
+  // Everything below is independent of each other, so it all runs in ONE round-trip: the page of follow-ups (with the
+  // customer, assignee and order names joined in after the limit), its total, and the summary-card counts.
+  const [rows, total, dueToday, overdue, groups] = await Promise.all([
+    FollowUp.aggregate<RowOf<typeof rowProbe> & { _customer?: { name: string; companyName?: string }; _assignee?: { name: string }; _order?: { orderNumber: string; grandTotal: number; outstandingAmount: number } }>([
+      { $match: castFilter(FollowUp, filter) },
+      { $sort: sortSpec({ ...q, sortOrder: (q.sortBy === "scheduledAt" || q.sortBy === "expectedDate") && !doneFirst ? "asc" : q.sortOrder }) },
+      { $skip: (q.page - 1) * q.limit },
+      { $limit: q.limit },
+      ...lookupOne(Customer, "customerId", "_customer", "name companyName"),
+      ...lookupOne(Employee, "assignedTo", "_assignee", "name"),
+      ...lookupOne(Order, "orderId", "_order", "orderNumber grandTotal outstandingAmount"),
+    ]),
+    FollowUp.countDocuments(filter),
     FollowUp.countDocuments({ ...base, scheduledAt: { $gte: now, $lt: endOfToday } }),
     FollowUp.countDocuments({ ...base, scheduledAt: { $lt: now } }),
     // Everything the user may see, grouped by state and type, for the summary cards (independent of the page's filters).
@@ -124,20 +136,10 @@ export async function listFollowUps(ctx: AuthContext, scope: Scope, q: z.infer<t
     if (g._id.s === "pending") { open += g.n; const b = byPurpose[g._id.p] ?? byPurpose.other; b.n += g.n; b.amount += g.amount; }
     else if (g._id.s === "completed") completed += g.n;
   }
-  const [customers, emps] = await Promise.all([
-    Customer.find({ _id: { $in: rows.map((r) => r.customerId) } }).select("name companyName").lean(),
-    Employee.find({ _id: { $in: rows.map((r) => r.assignedTo) } }).select("name").lean(),
-  ]);
-  const cn = new Map(customers.map((c) => [String(c._id), c.companyName || c.name]));
-  const en = new Map(emps.map((e) => [String(e._id), e.name]));
-  const orderIds = rows.map((r) => r.orderId).filter(Boolean);
-  const orders = orderIds.length ? await Order.find({ _id: { $in: orderIds } }).select("orderNumber grandTotal outstandingAmount").lean() : [];
-  const on = new Map(orders.map((o) => [String(o._id), o]));
   return {
-    rows: rows.map((r) => {
+    rows: rows.map(({ _customer, _assignee, _order: order, ...r }) => {
       const dueAt = r.expectedDate ?? r.scheduledAt;
-      const order = r.orderId ? on.get(String(r.orderId)) : undefined;
-      return { ...r, customerName: cn.get(String(r.customerId)), assignedToName: en.get(String(r.assignedTo)), isOverdue: r.status === "pending" && r.scheduledAt < now, dueAt, expectedOverdue: r.purpose === "payment" && r.status === "pending" && dueAt < now, orderNumber: order?.orderNumber, orderOutstanding: order?.outstandingAmount };
+      return { ...r, customerName: _customer?.companyName || _customer?.name, assignedToName: _assignee?.name, isOverdue: r.status === "pending" && r.scheduledAt < now, dueAt, expectedOverdue: r.purpose === "payment" && r.status === "pending" && dueAt < now, orderNumber: order?.orderNumber, orderOutstanding: order?.outstandingAmount };
     }),
     meta: { ...pageMeta(q, total), counts: { dueToday, overdue, open, completed, byPurpose } },
   };
@@ -173,7 +175,7 @@ export async function createFollowUp(ctx: AuthContext, input: z.infer<typeof fol
     createdBy: ctx.employeeId,
   });
   if (input.enquiryId) await Enquiry.updateOne({ _id: input.enquiryId }, { nextFollowUpAt: input.scheduledAt });
-  await notify([assignedTo], { title: "Follow-up scheduled", message: `A follow-up is scheduled for ${input.scheduledAt.toISOString()}`, type: "followup.assigned", entityType: "FollowUp", entityId: f._id }, ctx.employeeId);
+  notifyLater([assignedTo], { title: "Follow-up scheduled", message: `A follow-up is scheduled for ${input.scheduledAt.toISOString()}`, type: "followup.assigned", entityType: "FollowUp", entityId: f._id }, ctx.employeeId);
   return f.toObject();
 }
 

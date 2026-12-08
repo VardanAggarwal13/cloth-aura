@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AppError, notFound } from "@/lib/errors/app-error";
 import { containsRegex, listQuery, objectId, pageMeta, prefixRegex, sortSpec } from "@/lib/api/pagination";
+import { castFilter, lookupOne, pick, type RowOf } from "@/lib/database/lookup";
 import { nextCode } from "@/modules/counters/counter.model";
 import { recordAudit } from "@/modules/audit/audit.service";
 import type { AuthContext } from "@/modules/permissions/permission.service";
@@ -77,25 +78,29 @@ export async function createCategory(ctx: AuthContext, name: string) {
   }
 }
 
+const LIST_FIELDS = "productCode name categoryId basePrice defaultUnit hasVariants moq status images createdAt";
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
+const rowProbe = () => Product.find({}).select(LIST_FIELDS).lean();
+
 export async function listProducts(q: z.infer<typeof productListQuery>) {
   const filter: Record<string, unknown> = { status: q.status ?? { $ne: "archived" } };
   if (q.categoryId) filter.categoryId = q.categoryId;
   // Typed from memory at the counter: match any part of the name ("Anarkali" finds "Designer Anarkali Suit"), or the start of the code.
   if (q.search) filter.$or = [{ name: containsRegex(q.search) }, { productCode: prefixRegex(q.search) }];
   const [rows, total] = await Promise.all([
-    Product.find(filter)
-      .select("productCode name categoryId basePrice defaultUnit hasVariants moq status images createdAt")
-      .sort(sortSpec(q))
-      .skip((q.page - 1) * q.limit)
-      .limit(q.limit)
-      .lean(),
+    // One round-trip: the page of products plus their category name (joined after the limit).
+    Product.aggregate<RowOf<typeof rowProbe> & { _category?: { name: string } }>([
+      { $match: castFilter(Product, filter) },
+      { $sort: sortSpec(q) },
+      { $skip: (q.page - 1) * q.limit },
+      { $limit: q.limit },
+      { $project: pick(LIST_FIELDS) },
+      ...lookupOne(ProductCategory, "categoryId", "_category", "name"),
+    ]),
     Product.countDocuments(filter),
   ]);
-  const catIds = [...new Set(rows.map((r) => String(r.categoryId)))];
-  const cats = await ProductCategory.find({ _id: { $in: catIds } }).select("name").lean();
-  const names = new Map(cats.map((c) => [String(c._id), c.name]));
   return {
-    rows: rows.map((r) => ({ ...r, categoryName: names.get(String(r.categoryId)), thumbnail: r.images?.[0]?.url })),
+    rows: rows.map(({ _category, ...r }) => ({ ...r, categoryName: _category?.name, thumbnail: r.images?.[0]?.url })),
     meta: pageMeta(q, total),
   };
 }

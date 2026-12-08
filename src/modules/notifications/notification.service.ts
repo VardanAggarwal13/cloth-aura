@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import mongoose, { Schema, Types } from "mongoose";
 import { z } from "zod";
 import { MAX_LIMIT } from "@/lib/api/pagination";
@@ -68,6 +69,20 @@ export async function notifyRoles(permissionKeys: string[], people: (Types.Objec
     console.error("[notifyRoles] failed", e);
   }
 }
+
+/** Runs `work` once the response has been sent, so the person saving never waits for notification queries. Outside a request (scripts) it just runs. */
+function later(work: () => Promise<unknown>) {
+  try {
+    after(work);
+  } catch {
+    void work();
+  }
+}
+/** `notify`, but after the response. Pass a function when the recipients themselves need a lookup. */
+export const notifyLater = (userIds: Parameters<typeof notify>[0] | (() => Promise<Parameters<typeof notify>[0]>), input: NotifyInput, actor?: Types.ObjectId | string) =>
+  later(async () => notify(typeof userIds === "function" ? await userIds().catch(() => []) : userIds, input, actor));
+/** `notifyRoles`, but after the response. */
+export const notifyRolesLater = (...args: Parameters<typeof notifyRoles>) => later(() => notifyRoles(...args));
 
 /** Active employees who currently hold `key` through an active role. */
 export async function usersWithPermission(key: string): Promise<Types.ObjectId[]> {

@@ -112,7 +112,7 @@ export async function createQuotation(ctx: AuthContext, input: z.infer<typeof qu
     createdBy: ctx.employeeId,
   });
   await recordAudit({ actorId: ctx.employeeId, action: "quotation.create", module: "quotations", entityType: "Quotation", entityId: q._id, after: { quotationNumber, grandTotal: priced.totals.grandTotal } });
-  for (const o of priced.overrides) await recordAudit({ actorId: ctx.employeeId, action: "quotation.price_override", module: "quotations", entityType: "Quotation", entityId: q._id, before: { unitPrice: o.from }, after: { unitPrice: o.to, discount: o.discount, product: o.productName }, reason: o.reason });
+  await Promise.all(priced.overrides.map((o) => recordAudit({ actorId: ctx.employeeId, action: "quotation.price_override", module: "quotations", entityType: "Quotation", entityId: q._id, before: { unitPrice: o.from }, after: { unitPrice: o.to, discount: o.discount, product: o.productName }, reason: o.reason })));
   if (input.enquiryId) await Enquiry.updateOne({ _id: input.enquiryId }, { $addToSet: { quotationIds: q._id } });
   return q.toObject();
 }
@@ -145,7 +145,7 @@ export async function updateQuotation(ctx: AuthContext, scope: Scope, id: string
     const priced = await buildPricedLines(ctx, String(q.customerId), patch.items);
     q.set("items", priced.lines.map((l) => ({ ...l, override: undefined })));
     Object.assign(q, priced.totals);
-    for (const o of priced.overrides) await recordAudit({ actorId: ctx.employeeId, action: "quotation.price_override", module: "quotations", entityType: "Quotation", entityId: q._id, after: { unitPrice: o.to, product: o.productName }, reason: o.reason });
+    await Promise.all(priced.overrides.map((o) => recordAudit({ actorId: ctx.employeeId, action: "quotation.price_override", module: "quotations", entityType: "Quotation", entityId: q._id, after: { unitPrice: o.to, product: o.productName }, reason: o.reason })));
   }
   if (patch.validUntil !== undefined) q.validUntil = patch.validUntil ?? undefined;
   if (patch.notes !== undefined) q.notes = patch.notes ?? undefined;

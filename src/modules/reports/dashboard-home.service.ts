@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { castFilter, lookupOne, type RowOf } from "@/lib/database/lookup";
 import { dailyBoard, istDate } from "@/modules/attendance/attendance.service";
 import { Types } from "mongoose";
 import { Customer } from "@/modules/customers/customer.model";
@@ -9,6 +10,9 @@ import { scopeFilter, scopeFor, type AuthContext } from "@/modules/permissions/p
 import { Product } from "@/modules/products/product.model";
 import { Quotation } from "@/modules/quotations/quotation.model";
 import { SALES_STATUSES, startOfDay } from "./report.service";
+
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
+const followUpProbe = () => FollowUp.find({}).lean();
 
 export const homeQuery = z.object({ days: z.coerce.number().int().refine((d) => [1, 7, 30, 90].includes(d), "Use 1 (last 24 hours), 7, 30 or 90").default(30) });
 
@@ -67,20 +71,19 @@ export async function dashboardHome(ctx: AuthContext, days: number) {
     const [split, recent, top] = await Promise.all([
       Order.aggregate<{ _id: string; n: number }>([{ $match: { ...oF, ...sold, confirmedAt: between(from, now) } }, { $group: { _id: "$customerType", n: { $sum: 1 } } }]),
       Order.find(oF).sort({ createdAt: -1 }).limit(5).select("orderNumber customerSnapshot.name customerSnapshot.companyName grandTotal status createdAt").lean(),
-      Order.aggregate<{ _id: Types.ObjectId; units: number; revenue: number }>([
+      Order.aggregate<{ _id: Types.ObjectId; units: number; revenue: number; _product?: { name?: string; images?: { url?: string }[] } }>([
         { $match: { ...oF, ...sold, confirmedAt: between(from, now) } },
         { $unwind: "$items" },
         { $group: { _id: "$items.productId", units: { $sum: "$items.quantity" }, revenue: { $sum: "$items.taxableValue" } } },
         { $sort: { revenue: -1 } },
         { $limit: 5 },
+        ...lookupOne(Product, "_id", "_product", "name images"),
       ]),
     ]);
     const by = Object.fromEntries(split.map((r) => [r._id, r.n]));
     const breakdown = { b2b: by.B2B ?? 0, b2c: by.B2C ?? 0, total: (by.B2B ?? 0) + (by.B2C ?? 0) };
     const recentOrders = recent.map((o) => ({ _id: String(o._id), orderNumber: o.orderNumber, customer: o.customerSnapshot?.companyName || o.customerSnapshot?.name, amount: o.grandTotal, status: o.status, createdAt: o.createdAt }));
-    const products = await Product.find({ _id: { $in: top.map((t) => t._id) } }).select("name images").lean();
-    const pm = new Map(products.map((p) => [String(p._id), p]));
-    const topProducts = top.map((t) => ({ productId: String(t._id), name: pm.get(String(t._id))?.name, thumbnail: pm.get(String(t._id))?.images?.[0]?.url ?? null, unitsSold: t.units, revenue: t.revenue }));
+    const topProducts = top.map((t) => ({ productId: String(t._id), name: t._product?.name, thumbnail: t._product?.images?.[0]?.url ?? null, unitsSold: t.units, revenue: t.revenue }));
     return { breakdown, recentOrders, topProducts };
   })();
 
@@ -108,15 +111,18 @@ export async function dashboardHome(ctx: AuthContext, days: number) {
     const pf = { ...(await scopeFilter(ctx, eScope)), status: "pending", purpose: "payment", $expr: { $and: [{ $gte: [due, from] }, { $lt: [due, endOfToday] }] } };
     const [groups, list] = await Promise.all([
       FollowUp.aggregate<{ _id: boolean; n: number; amount: number }>([{ $match: pf }, { $group: { _id: { $lt: [due, now] }, n: { $sum: 1 }, amount: { $sum: { $ifNull: ["$promisedAmount", 0] } } } }]),
-      FollowUp.aggregate<{ _id: Types.ObjectId; customerId: Types.ObjectId; orderId?: Types.ObjectId; promisedAmount?: number; scheduledAt: Date; expectedDate?: Date; dateOnly?: boolean; notes?: string }>([{ $match: pf }, { $addFields: { dueAt: due } }, { $sort: { dueAt: 1 } }, { $limit: 6 }]),
+      FollowUp.aggregate<{ _id: Types.ObjectId; customerId: Types.ObjectId; orderId?: Types.ObjectId; promisedAmount?: number; scheduledAt: Date; expectedDate?: Date; dateOnly?: boolean; notes?: string; _customer?: { name?: string; companyName?: string }; _order?: { orderNumber?: string } }>([
+        { $match: pf }, { $addFields: { dueAt: due } }, { $sort: { dueAt: 1 } }, { $limit: 6 },
+        // customer and order names are joined onto just these 6 rows, in the same round-trip
+        ...lookupOne(Customer, "customerId", "_customer", "name companyName"),
+        ...lookupOne(Order, "orderId", "_order", "orderNumber"),
+      ]),
     ]);
-    const names = new Map((await Customer.find({ _id: { $in: list.map((r) => r.customerId) } }).select("name companyName").lean()).map((c) => [String(c._id), c.companyName || c.name]));
-    const orderNos = new Map((await Order.find({ _id: { $in: list.map((r) => r.orderId).filter(Boolean) } }).select("orderNumber").lean()).map((o) => [String(o._id), o.orderNumber]));
     const g = (late: boolean) => { const x = groups.find((r) => r._id === late); return { count: x?.n ?? 0, amount: x?.amount ?? 0 }; };
     return {
       dueToday: g(false),
       overdue: g(true),
-      rows: list.map((r) => ({ _id: String(r._id), customer: names.get(String(r.customerId)), amount: r.promisedAmount ?? null, dueAt: r.expectedDate ?? r.scheduledAt, dateOnly: !!r.dateOnly, overdue: (r.expectedDate ?? r.scheduledAt) < now, notes: r.notes, orderNumber: r.orderId ? orderNos.get(String(r.orderId)) : undefined, href: r.orderId ? "/orders/" + String(r.orderId) : "/payments?tab=expected" })),
+      rows: list.map((r) => ({ _id: String(r._id), customer: r._customer?.companyName || r._customer?.name, amount: r.promisedAmount ?? null, dueAt: r.expectedDate ?? r.scheduledAt, dateOnly: !!r.dateOnly, overdue: (r.expectedDate ?? r.scheduledAt) < now, notes: r.notes, orderNumber: r.orderId ? r._order?.orderNumber : undefined, href: r.orderId ? "/orders/" + String(r.orderId) : "/payments?tab=expected" })),
     };
   }
   })();
@@ -146,13 +152,17 @@ export async function dashboardHome(ctx: AuthContext, days: number) {
     const [dueTodayN, overdueN, list] = await Promise.all([
       FollowUp.countDocuments({ ...fb, scheduledAt: { $gte: now, $lt: endOfToday } }),
       FollowUp.countDocuments({ ...fb, scheduledAt: { $lt: now } }),
-      FollowUp.find({ ...fb, scheduledAt: { $lt: endOfToday } }).sort({ scheduledAt: 1 }).limit(8).lean(),
+      FollowUp.aggregate<RowOf<typeof followUpProbe> & { _customer?: { name?: string; companyName?: string } }>([
+        { $match: castFilter(FollowUp, { ...fb, scheduledAt: { $lt: endOfToday } }) },
+        { $sort: { scheduledAt: 1 } },
+        { $limit: 8 },
+        ...lookupOne(Customer, "customerId", "_customer", "name companyName"),
+      ]),
     ]);
-    const nm = new Map((await Customer.find({ _id: { $in: list.map((r) => r.customerId) } }).select("name companyName").lean()).map((c) => [String(c._id), c.companyName || c.name]));
     return {
       dueToday: dueTodayN,
       overdue: overdueN,
-      rows: list.map((r) => ({ _id: String(r._id), customer: nm.get(String(r.customerId)), purpose: r.purpose ?? "other", amount: r.promisedAmount ?? null, dueAt: r.expectedDate ?? r.scheduledAt, dateOnly: !!r.dateOnly, overdue: (r.expectedDate ?? r.scheduledAt) < now, notes: r.notes, href: r.enquiryId ? `/enquiries/${r.enquiryId}` : `/customers/${r.customerId}` })),
+      rows: list.map((r) => ({ _id: String(r._id), customer: r._customer?.companyName || r._customer?.name, purpose: r.purpose ?? "other", amount: r.promisedAmount ?? null, dueAt: r.expectedDate ?? r.scheduledAt, dateOnly: !!r.dateOnly, overdue: (r.expectedDate ?? r.scheduledAt) < now, notes: r.notes, href: r.enquiryId ? `/enquiries/${r.enquiryId}` : `/customers/${r.customerId}` })),
     };
   }
   })();

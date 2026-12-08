@@ -2,12 +2,13 @@ import mongoose, { Schema, Types } from "mongoose";
 import { z } from "zod";
 import { AppError, forbidden, notFound } from "@/lib/errors/app-error";
 import { listQuery, objectId, pageMeta, sortSpec } from "@/lib/api/pagination";
+import { castFilter, lookupOne, pick, type RowOf } from "@/lib/database/lookup";
 import { nextCode } from "@/modules/counters/counter.model";
 import { recordAudit } from "@/modules/audit/audit.service";
 import { Customer } from "@/modules/customers/customer.model";
 import { Employee } from "@/modules/employees/employee.model";
 import { Enquiry } from "@/modules/enquiries/enquiry.model";
-import { notify } from "@/modules/notifications/notification.service";
+import { notifyLater } from "@/modules/notifications/notification.service";
 import { assertAccess, scopeFilter, scopeFor, type AuthContext } from "@/modules/permissions/permission.service";
 import { loadScoped } from "@/modules/permissions/scoped";
 import { Product } from "@/modules/products/product.model";
@@ -123,25 +124,33 @@ export async function createSample(ctx: AuthContext, input: z.infer<typeof sampl
     products: input.products.map((p) => ({ productId: p.productId, variantId: p.variantId ?? null, productName: names.get(p.productId) })),
   });
   await recordAudit({ actorId: ctx.employeeId, action: "digital_sample.create", module: "digital_samples", entityType: "DigitalSampleRequest", entityId: r._id, after: { requestNumber } });
-  await notify([assignedTo], { title: "Digital sample requested", message: `${requestNumber} was assigned to you`, type: "sample.assigned", entityType: "DigitalSampleRequest", entityId: r._id }, ctx.employeeId);
+  notifyLater([assignedTo], { title: "Digital sample requested", message: `${requestNumber} was assigned to you`, type: "sample.assigned", entityType: "DigitalSampleRequest", entityId: r._id }, ctx.employeeId);
   return r.toObject();
 }
+
+const LIST_FIELDS = "requestNumber customerId assignedTo status responseDeadline createdAt products.productName";
+/** Type-only: the row shape the list returns, so aggregate() results keep the type the pages already use. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
+const rowProbe = () => DigitalSampleRequest.find({}).select(LIST_FIELDS).lean();
 
 export async function listSamples(ctx: AuthContext, scope: Scope, q: z.infer<typeof sampleListQuery>) {
   const filter: Record<string, unknown> = { ...(await scopeFilter(ctx, scope)) };
   if (q.status) filter.status = q.status;
   if (q.customerId) filter.customerId = q.customerId;
   const [rows, total] = await Promise.all([
-    DigitalSampleRequest.find(filter).select("requestNumber customerId assignedTo status responseDeadline createdAt products.productName").sort(sortSpec(q)).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    // One round-trip: the page of requests plus customer and assignee names (joined after the limit).
+    DigitalSampleRequest.aggregate<RowOf<typeof rowProbe> & { _customer?: { name: string; companyName?: string }; _assignee?: { name: string } }>([
+      { $match: castFilter(DigitalSampleRequest, filter) },
+      { $sort: sortSpec(q) },
+      { $skip: (q.page - 1) * q.limit },
+      { $limit: q.limit },
+      { $project: pick(LIST_FIELDS) },
+      ...lookupOne(Customer, "customerId", "_customer", "name companyName"),
+      ...lookupOne(Employee, "assignedTo", "_assignee", "name"),
+    ]),
     DigitalSampleRequest.countDocuments(filter),
   ]);
-  const [customers, emps] = await Promise.all([
-    Customer.find({ _id: { $in: rows.map((r) => r.customerId) } }).select("name companyName").lean(),
-    Employee.find({ _id: { $in: rows.map((r) => r.assignedTo) } }).select("name").lean(),
-  ]);
-  const cn = new Map(customers.map((c) => [String(c._id), c.companyName || c.name]));
-  const en = new Map(emps.map((e) => [String(e._id), e.name]));
-  return { rows: rows.map((r) => ({ ...r, customerName: cn.get(String(r.customerId)), assignedToName: en.get(String(r.assignedTo)), isOverdue: !!r.responseDeadline && r.responseDeadline < new Date() && !["approved", "rejected", "closed"].includes(r.status) })), meta: pageMeta(q, total) };
+  return { rows: rows.map(({ _customer, _assignee, ...r }) => ({ ...r, customerName: _customer?.companyName || _customer?.name, assignedToName: _assignee?.name, isOverdue: !!r.responseDeadline && r.responseDeadline < new Date() && !["approved", "rejected", "closed"].includes(r.status) })), meta: pageMeta(q, total) };
 }
 
 export async function getSample(ctx: AuthContext, scope: Scope, id: string) {

@@ -2,9 +2,10 @@ import mongoose, { Schema, Types } from "mongoose";
 import { z } from "zod";
 import { AppError, forbidden, notFound } from "@/lib/errors/app-error";
 import { containsRegex, listQuery, objectId, pageMeta, sortSpec } from "@/lib/api/pagination";
+import { lookupOne } from "@/lib/database/lookup";
 import { recordAudit } from "@/modules/audit/audit.service";
 import { Employee } from "@/modules/employees/employee.model";
-import { notify } from "@/modules/notifications/notification.service";
+import { notifyLater } from "@/modules/notifications/notification.service";
 import { assertAccess, scopeFilter, scopeFor, type AuthContext } from "@/modules/permissions/permission.service";
 import { loadScoped } from "@/modules/permissions/scoped";
 import type { Scope } from "@/config/permissions";
@@ -86,12 +87,13 @@ export async function listTasks(ctx: AuthContext, scope: Scope, q: z.infer<typeo
   const asc = q.sortBy === "dueAt" && !(view === "done" || view === "all");
   const sort = { ...sortSpec({ ...q, sortOrder: q.sortBy === "dueAt" ? (view === "done" || view === "all" ? q.sortOrder : "asc") : q.sortOrder }) } as Record<string, 1 | -1>;
   const [rows, total, groups] = await Promise.all([
-    Task.aggregate<Record<string, unknown> & { _id: Types.ObjectId; assignedTo: Types.ObjectId; status: string; dueAt?: Date }>([
+    Task.aggregate<Record<string, unknown> & { _id: Types.ObjectId; assignedTo: Types.ObjectId; status: string; dueAt?: Date; _assignee?: { name: string } }>([
       { $match: filter },
       ...(asc ? [{ $addFields: { _noDue: { $cond: [{ $ifNull: ["$dueAt", false] }, 0, 1] } } }, { $sort: { _noDue: 1 as const, ...sort } }] : [{ $sort: sort }]),
       { $skip: (q.page - 1) * q.limit },
       { $limit: q.limit },
       { $project: { _noDue: 0 } },
+      ...lookupOne(Employee, "assignedTo", "_assignee", "name"), // names joined in the same round-trip, after the limit
     ]),
     Task.countDocuments(filter),
     // Everything the user may see, for the summary cards (independent of the page's filters).
@@ -105,9 +107,7 @@ export async function listTasks(ctx: AuthContext, scope: Scope, q: z.infer<typeo
     if (OPEN.includes(g._id)) { counts.open += g.n; counts.overdue += g.overdue; counts.dueToday += g.today; }
     else if (g._id === "completed") counts.completed += g.n;
   }
-  const emps = await Employee.find({ _id: { $in: rows.map((r) => r.assignedTo) } }).select("name").lean();
-  const en = new Map(emps.map((e) => [String(e._id), e.name]));
-  return { rows: rows.map((r) => ({ ...r, assignedToName: en.get(String(r.assignedTo)), isOverdue: OPEN.includes(r.status) && !!r.dueAt && r.dueAt < now })), meta: { ...pageMeta(q, total), counts } };
+  return { rows: rows.map(({ _assignee, ...r }) => ({ ...r, assignedToName: _assignee?.name, isOverdue: OPEN.includes(r.status) && !!r.dueAt && r.dueAt < now })), meta: { ...pageMeta(q, total), counts } };
 }
 
 export const getTask = (ctx: AuthContext, scope: Scope, id: string) => loadScoped(Task, id, scope, ctx, "Task");
@@ -121,7 +121,7 @@ async function resolveAssignee(ctx: AuthContext, requested?: string) {
 export async function createTask(ctx: AuthContext, input: z.infer<typeof taskCreate>) {
   const assignedTo = await resolveAssignee(ctx, input.assignedTo);
   const t = await Task.create({ ...input, assignedTo, createdBy: ctx.employeeId, history: [log("created", ctx.employeeId)] });
-  await notify([assignedTo], { title: "Task assigned", message: input.title, type: "task.assigned", entityType: "Task", entityId: t._id }, ctx.employeeId);
+  notifyLater([assignedTo], { title: "Task assigned", message: input.title, type: "task.assigned", entityType: "Task", entityId: t._id }, ctx.employeeId);
   await recordAudit({ actorId: ctx.employeeId, action: "task.create", module: "tasks", entityType: "Task", entityId: t._id, after: { title: input.title, assignedTo: String(assignedTo) } });
   return t.toObject();
 }
@@ -146,7 +146,7 @@ export async function assignTask(ctx: AuthContext, scope: Scope, id: string, ass
   t.history.push(log("reassigned", ctx.employeeId, `${t.assignedTo} -> ${assignedTo}`));
   t.assignedTo = assignedTo;
   await t.save();
-  await notify([assignedTo], { title: "Task assigned to you", message: t.title, type: "task.assigned", entityType: "Task", entityId: t._id }, ctx.employeeId);
+  notifyLater([assignedTo], { title: "Task assigned to you", message: t.title, type: "task.assigned", entityType: "Task", entityId: t._id }, ctx.employeeId);
   return t.toObject();
 }
 
@@ -162,7 +162,7 @@ export async function completeTask(ctx: AuthContext, id: string) {
   }
   const res = await Task.findOneAndUpdate({ _id: id, status: { $in: ["pending", "in_progress"] } }, { status: "completed", completedAt: new Date(), $push: { history: log("completed", ctx.employeeId) } }, { returnDocument: "after" }).lean();
   if (!res) throw new AppError("INVALID_STATUS_TRANSITION", "This task is already closed");
-  await notify([t.createdBy], { title: "Task completed", message: t.title, type: "task.completed", entityType: "Task", entityId: id }, ctx.employeeId);
+  notifyLater([t.createdBy], { title: "Task completed", message: t.title, type: "task.completed", entityType: "Task", entityId: id }, ctx.employeeId);
   return res;
 }
 

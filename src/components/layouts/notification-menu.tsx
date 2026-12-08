@@ -1,12 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bell, CheckCheck, X } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { entityHref } from "@/config/navigation";
 import { api } from "@/lib/api/client";
+import { useUnreadCount } from "@/hooks/use-unread-count";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -22,42 +24,44 @@ interface Notice {
 
 export function NotificationMenu() {
   const router = useRouter();
-  const [count, setCount] = useState(0);
   const [items, setItems] = useState<Notice[] | null>(null);
 
-  const refreshCount = useCallback(() => {
-    api<{ count: number }>("GET", "/notifications/unread-count").then((r) => setCount(r.data.count)).catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    refreshCount();
-    const t = setInterval(refreshCount, 60_000); // light polling; push delivery is a later enhancement
-    return () => clearInterval(t);
-  }, [refreshCount]);
+  const { count, setCount, refresh: refreshCount } = useUnreadCount();
 
   const load = () => api<Notice[]>("GET", "/notifications?limit=10").then((r) => setItems(r.data)).catch(() => setItems([]));
 
-  async function open(n: Notice) {
+  // Every action below updates the screen FIRST and tells the server in the background, so the click feels instant even
+  // on a slow connection. If the server says no, the change is undone and the person is told.
+  function open(n: Notice) {
     if (!n.readAt) {
       setItems((cur) => (cur ?? []).map((x) => (x._id === n._id ? { ...x, readAt: new Date().toISOString() } : x)));
-      setCount((c) => Math.max(0, c - 1));
-      await api("PATCH", `/notifications/${n._id}/read`).catch(() => undefined);
-      refreshCount();
+      setCount(Math.max(0, count - 1));
+      void api("PATCH", `/notifications/${n._id}/read`).then(refreshCount, refreshCount); // navigation never waits for this
     }
     const href = entityHref(n.entityType, n.entityId);
     if (href) router.push(href);
   }
 
-  async function remove(n: Notice) {
-    await api("DELETE", `/notifications/${n._id}`).catch(() => undefined);
+  function remove(n: Notice) {
     setItems((cur) => (cur ?? []).filter((x) => x._id !== n._id));
-    refreshCount();
+    if (!n.readAt) setCount(Math.max(0, count - 1));
+    api("DELETE", `/notifications/${n._id}`).then(refreshCount, () => {
+      // put it back where it was (newest first) and resync the badge
+      setItems((cur) => [...(cur ?? []), n].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+      refreshCount();
+      toast.error("Could not delete the notification. Please try again.");
+    });
   }
 
-  async function readAll() {
-    await api("POST", "/notifications/read-all").catch(() => undefined);
+  function readAll() {
+    const now = new Date().toISOString();
+    setItems((cur) => (cur ?? []).map((x) => ({ ...x, readAt: x.readAt ?? now })));
     setCount(0);
-    load();
+    api("POST", "/notifications/read-all").then(refreshCount, () => {
+      load(); // show what the server really has
+      refreshCount();
+      toast.error("Could not mark notifications as read. Please try again.");
+    });
   }
 
   return (

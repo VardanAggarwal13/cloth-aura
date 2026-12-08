@@ -1,6 +1,7 @@
 import type { Types } from "mongoose";
 import { AppError, businessRule, forbidden, notFound } from "@/lib/errors/app-error";
 import { withTransaction } from "@/lib/database/mongo";
+import { castFilter, lookupOne, pick, type RowOf } from "@/lib/database/lookup";
 import { containsRegex, pageMeta, prefixRegex, sortSpec } from "@/lib/api/pagination";
 import { nextCode } from "@/modules/counters/counter.model";
 import { recordAudit } from "@/modules/audit/audit.service";
@@ -16,6 +17,9 @@ import { Customer } from "./customer.model";
 import type { CustomerCreate, CustomerListQuery, CustomerPatch } from "./customer.schema";
 
 const LIST_FIELDS = "customerCode name companyName customerType mobile alternateMobile email status assignedTo lastInteractionAt createdAt";
+/** Type-only: the row shape the list returns, so aggregate() results keep the type the pages already use. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
+const rowProbe = () => Customer.find({}).select(LIST_FIELDS).lean();
 
 export async function listCustomers(ctx: AuthContext, scope: Scope, q: CustomerListQuery) {
   const filter: Record<string, unknown> = { ...(await scopeFilter(ctx, scope)) };
@@ -32,22 +36,20 @@ export async function listCustomers(ctx: AuthContext, scope: Scope, q: CustomerL
     filter.$and = [{ $or: searchOr }];
   }
 
+  // One round-trip: the page of customers AND their assignee names (joined after the limit, so only ~20 lookups).
   const [rows, total] = await Promise.all([
-    Customer.find(filter)
-      .select(LIST_FIELDS)
-      .sort(sortSpec(q))
-      .skip((q.page - 1) * q.limit)
-      .limit(q.limit)
-      .lean(),
+    Customer.aggregate<RowOf<typeof rowProbe> & { _assignee?: { name: string } }>([
+      { $match: castFilter(Customer, filter) },
+      { $sort: sortSpec(q) },
+      { $skip: (q.page - 1) * q.limit },
+      { $limit: q.limit },
+      { $project: pick(LIST_FIELDS) },
+      ...lookupOne(Employee, "assignedTo", "_assignee", "name"),
+    ]),
     Customer.countDocuments(filter),
   ]);
-
-  // Batch-resolve assignee names (no N+1).
-  const ids = [...new Set(rows.map((r) => String(r.assignedTo)).filter((x) => x !== "undefined"))];
-  const emps = ids.length ? await Employee.find({ _id: { $in: ids } }).select("name").lean() : [];
-  const names = new Map(emps.map((e) => [String(e._id), e.name]));
   return {
-    rows: rows.map((r) => ({ ...r, assignedToName: r.assignedTo ? names.get(String(r.assignedTo)) : undefined })),
+    rows: rows.map(({ _assignee, ...r }) => ({ ...r, assignedToName: _assignee?.name })),
     meta: pageMeta(q, total),
   };
 }

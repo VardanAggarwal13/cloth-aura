@@ -4,6 +4,7 @@ import { Types } from "mongoose";
 import { AppError, businessRule, forbidden, notFound } from "@/lib/errors/app-error";
 import { listQuery, objectId, pageMeta, prefixRegex, sortSpec } from "@/lib/api/pagination";
 import { withTransaction } from "@/lib/database/mongo";
+import { castFilter, lookupOne, pick, type RowOf } from "@/lib/database/lookup";
 import { nextCode } from "@/modules/counters/counter.model";
 import { recordAudit } from "@/modules/audit/audit.service";
 import { Customer } from "@/modules/customers/customer.model";
@@ -118,6 +119,11 @@ export async function createOrder(ctx: AuthContext, input: z.infer<typeof orderC
   return order.toObject();
 }
 
+const LIST_FIELDS = "orderNumber customerId customerType customerSnapshot.name customerSnapshot.companyName grandTotal paidAmount outstandingAmount status paymentStatus assignedTo createdAt confirmedAt";
+/** Type-only: the row shape the list returns, so aggregate() results keep the type the pages already use. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
+const rowProbe = () => Order.find({}).select(LIST_FIELDS).lean();
+
 export async function listOrders(ctx: AuthContext, scope: Scope, q: z.infer<typeof orderListQuery>) {
   const filter: Record<string, unknown> = { ...(await scopeFilter(ctx, scope)) };
   for (const k of ["status", "paymentStatus", "customerId", "customerType", "assignedTo"] as const) if (q[k]) filter[k] = q[k];
@@ -128,12 +134,18 @@ export async function listOrders(ctx: AuthContext, scope: Scope, q: z.infer<type
   }
   if (q.search) filter.$and = [{ $or: [{ orderNumber: prefixRegex(q.search) }, { "customerSnapshot.name": prefixRegex(q.search) }, { "customerSnapshot.companyName": prefixRegex(q.search) }] }];
   const [rows, total] = await Promise.all([
-    Order.find(filter).select("orderNumber customerId customerType customerSnapshot.name customerSnapshot.companyName grandTotal paidAmount outstandingAmount status paymentStatus assignedTo createdAt confirmedAt").sort(sortSpec(q)).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    // One round-trip: the page of orders plus the assignee name (joined after the limit).
+    Order.aggregate<RowOf<typeof rowProbe> & { _assignee?: { name: string } }>([
+      { $match: castFilter(Order, filter) },
+      { $sort: sortSpec(q) },
+      { $skip: (q.page - 1) * q.limit },
+      { $limit: q.limit },
+      { $project: pick(LIST_FIELDS) },
+      ...lookupOne(Employee, "assignedTo", "_assignee", "name"),
+    ]),
     Order.countDocuments(filter),
   ]);
-  const emps = await Employee.find({ _id: { $in: rows.map((r) => r.assignedTo).filter(Boolean) } }).select("name").lean();
-  const en = new Map(emps.map((e) => [String(e._id), e.name]));
-  return { rows: rows.map((r) => ({ ...r, assignedToName: r.assignedTo ? en.get(String(r.assignedTo)) : undefined })), meta: pageMeta(q, total) };
+  return { rows: rows.map(({ _assignee, ...r }) => ({ ...r, assignedToName: _assignee?.name })), meta: pageMeta(q, total) };
 }
 
 export async function getOrder(ctx: AuthContext, scope: Scope, id: string) {

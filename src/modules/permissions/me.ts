@@ -1,3 +1,4 @@
+import type { Types } from "mongoose";
 import { permissionByKey, type Scope } from "@/config/permissions";
 import { Role, UserRole } from "./rbac.model";
 import { getSettings } from "@/modules/settings/settings.service";
@@ -13,12 +14,18 @@ export interface Me {
 
 /** Used by GET /auth/me and the dashboard layout. UI hints only; every API re-checks. */
 export async function getMe(ctx: AuthContext): Promise<Me> {
-  const [perms, links, settings] = await Promise.all([
+  // The user's active roles come back in ONE query (a join), alongside permissions and settings: a single round-trip.
+  const [perms, roles, settings] = await Promise.all([
     effectivePermissions(ctx),
-    UserRole.find({ userId: ctx.employeeId }).select("roleId").lean(),
+    UserRole.aggregate<{ _id: Types.ObjectId; name: string }>([
+      { $match: { userId: ctx.employeeId } },
+      { $lookup: { from: Role.collection.name, localField: "roleId", foreignField: "_id", pipeline: [{ $match: { isActive: true } }, { $project: { name: 1 } }], as: "role" } },
+      { $unwind: "$role" },
+      { $replaceRoot: { newRoot: "$role" } },
+      { $sort: { _id: 1 } },
+    ]),
     getSettings(),
   ]);
-  const roles = await Role.find({ _id: { $in: links.map((l) => l.roleId) }, isActive: true }).select("name").lean();
   return {
     menu: { order: settings.menuOrder, hidden: settings.menuHidden },
     user: { id: ctx.userId, name: ctx.name, email: ctx.email, departmentId: ctx.departmentId, attendanceRequired: !!ctx.attendanceRequired },

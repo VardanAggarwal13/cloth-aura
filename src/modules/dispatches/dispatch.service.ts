@@ -3,9 +3,10 @@ import { Types, type ClientSession } from "mongoose";
 import { AppError, businessRule, notFound } from "@/lib/errors/app-error";
 import { listQuery, objectId, pageMeta, sortSpec } from "@/lib/api/pagination";
 import { withTransaction } from "@/lib/database/mongo";
+import { castFilter, lookupOne, pick, type RowOf } from "@/lib/database/lookup";
 import { nextCode } from "@/modules/counters/counter.model";
 import { recordAudit } from "@/modules/audit/audit.service";
-import { notify, notifyRoles, usersWithPermission } from "@/modules/notifications/notification.service";
+import { notifyLater, notifyRolesLater, usersWithPermission } from "@/modules/notifications/notification.service";
 import { Order } from "@/modules/orders/order.model";
 import { DISPATCHABLE, canTransition, claimableQuantity, fulfillmentSummary, type OrderStatus } from "@/modules/orders/order.logic";
 import { assertAccess, scopeFilter, type AuthContext } from "@/modules/permissions/permission.service";
@@ -64,18 +65,28 @@ async function syncOrderStatus(orderId: Types.ObjectId, actorId: Types.ObjectId,
 const bump = (orderId: Types.ObjectId, itemId: Types.ObjectId, field: "dispatchReservedQuantity" | "dispatchedQuantity" | "deliveredQuantity", by: number, session: ClientSession) =>
   Order.updateOne({ _id: orderId }, { $inc: { [`items.$[i].${field}`]: by } }, { session, arrayFilters: [{ "i._id": itemId }] });
 
+const LIST_FIELDS = "dispatchNumber orderId status approval courier dispatchedAt deliveredAt createdAt items";
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
+const rowProbe = () => Dispatch.find({}).select(LIST_FIELDS).lean();
+
 export async function listDispatches(ctx: AuthContext, scope: Scope, q: z.infer<typeof dispatchListQuery>) {
   const filter: Record<string, unknown> = {};
   if (scope !== "all" && scope !== "branch") filter.orderId = { $in: await Order.find(await scopeFilter(ctx, scope)).distinct("_id") };
   if (q.status) filter.status = q.status;
   if (q.orderId) filter.orderId = q.orderId;
   const [rows, total] = await Promise.all([
-    Dispatch.find(filter).select("dispatchNumber orderId status approval courier dispatchedAt deliveredAt createdAt items").sort(sortSpec(q)).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    // One round-trip: the page of dispatches plus their order number and customer (joined after the limit).
+    Dispatch.aggregate<RowOf<typeof rowProbe> & { _order?: { orderNumber: string; customerSnapshot?: { name?: string; companyName?: string } } }>([
+      { $match: castFilter(Dispatch, filter) },
+      { $sort: sortSpec(q) },
+      { $skip: (q.page - 1) * q.limit },
+      { $limit: q.limit },
+      { $project: pick(LIST_FIELDS) },
+      ...lookupOne(Order, "orderId", "_order", "orderNumber customerSnapshot.name customerSnapshot.companyName"),
+    ]),
     Dispatch.countDocuments(filter),
   ]);
-  const orders = await Order.find({ _id: { $in: rows.map((r) => r.orderId) } }).select("orderNumber customerSnapshot.name customerSnapshot.companyName").lean();
-  const on = new Map(orders.map((o) => [String(o._id), o]));
-  return { rows: rows.map((r) => ({ ...r, orderNumber: on.get(String(r.orderId))?.orderNumber, customerName: on.get(String(r.orderId))?.customerSnapshot?.companyName || on.get(String(r.orderId))?.customerSnapshot?.name, totalQuantity: r.items.reduce((a: number, i: { quantity: number }) => a + i.quantity, 0) })), meta: pageMeta(q, total) };
+  return { rows: rows.map(({ _order: o, ...r }) => ({ ...r, orderNumber: o?.orderNumber, customerName: o?.customerSnapshot?.companyName || o?.customerSnapshot?.name, totalQuantity: r.items.reduce((a: number, i: { quantity: number }) => a + i.quantity, 0) })), meta: pageMeta(q, total) };
 }
 
 async function loadDispatch(ctx: AuthContext, scope: Scope, id: string) {
@@ -127,8 +138,8 @@ export async function createDispatch(ctx: AuthContext, scope: Scope, input: z.in
   });
 
   if (dispatch.status === "pending_approval") {
-    const approvers = await usersWithPermission("dispatch.dispatch.approve");
-    await notify(approvers, { title: "Dispatch awaiting approval", message: `${dispatchNumber} needs your approval`, type: "dispatch.pending_approval", entityType: "Dispatch", entityId: dispatch._id }, ctx.employeeId);
+    const approvers = () => usersWithPermission("dispatch.dispatch.approve");
+    notifyLater(approvers, { title: "Dispatch awaiting approval", message: `${dispatchNumber} needs your approval`, type: "dispatch.pending_approval", entityType: "Dispatch", entityId: dispatch._id }, ctx.employeeId);
   }
   return dispatch;
 }
@@ -156,7 +167,7 @@ export async function submitForApproval(ctx: AuthContext, scope: Scope, id: stri
   if (d.status !== "draft") throw new AppError("INVALID_STATUS_TRANSITION", "Only a draft dispatch can be submitted");
   const needs = (await getSettings()).dispatchApprovalRequired;
   const res = await move(id, ["draft"], { status: needs ? "pending_approval" : "approved", "approval.required": needs, "approval.status": needs ? "pending" : "not_required" }, ctx.employeeId, "submitted");
-  if (needs) await notify(await usersWithPermission("dispatch.dispatch.approve"), { title: "Dispatch awaiting approval", message: `${d.dispatchNumber} needs your approval`, type: "dispatch.pending_approval", entityType: "Dispatch", entityId: id }, ctx.employeeId);
+  if (needs) notifyLater(() => usersWithPermission("dispatch.dispatch.approve"), { title: "Dispatch awaiting approval", message: `${d.dispatchNumber} needs your approval`, type: "dispatch.pending_approval", entityType: "Dispatch", entityId: id }, ctx.employeeId);
   return res;
 }
 
@@ -164,7 +175,7 @@ export async function approveDispatch(ctx: AuthContext, scope: Scope, id: string
   const { d } = await loadDispatch(ctx, scope, id); // scope is evaluated against the dispatch's own order
   const res = await move(id, ["pending_approval"], { status: "approved", "approval.status": "approved", "approval.decidedBy": ctx.employeeId, "approval.decidedAt": new Date(), "approval.reason": reason }, ctx.employeeId, reason);
   await recordAudit({ actorId: ctx.employeeId, action: "dispatch.approve", module: "dispatch", entityType: "Dispatch", entityId: id, reason });
-  await notify([d.createdBy], { title: "Dispatch approved", message: `${d.dispatchNumber} was approved`, type: "dispatch.approved", entityType: "Dispatch", entityId: id }, ctx.employeeId);
+  notifyLater([d.createdBy], { title: "Dispatch approved", message: `${d.dispatchNumber} was approved`, type: "dispatch.approved", entityType: "Dispatch", entityId: id }, ctx.employeeId);
   return res;
 }
 
@@ -180,7 +191,7 @@ export async function rejectDispatch(ctx: AuthContext, scope: Scope, id: string,
     await recordAudit({ actorId: ctx.employeeId, action: "dispatch.reject", module: "dispatch", entityType: "Dispatch", entityId: id, reason }, session);
     return r;
   });
-  await notify([d.createdBy], { title: "Dispatch rejected", message: `${d.dispatchNumber} was rejected: ${reason}`, type: "dispatch.rejected", entityType: "Dispatch", entityId: id }, ctx.employeeId);
+  notifyLater([d.createdBy], { title: "Dispatch rejected", message: `${d.dispatchNumber} was rejected: ${reason}`, type: "dispatch.rejected", entityType: "Dispatch", entityId: id }, ctx.employeeId);
   return res;
 }
 
@@ -196,7 +207,7 @@ export async function cancelDispatch(ctx: AuthContext, scope: Scope, id: string,
 
 /** Tells whoever created the dispatch, plus everyone whose role oversees orders. */
 const tell = (ctx: AuthContext, d: { _id: unknown; createdBy?: unknown }, title: string, message: string, type: string) =>
-  notifyRoles(["orders.order.confirm"], [d.createdBy as string], { title, message, type, entityType: "Dispatch", entityId: d._id as string }, ctx.employeeId);
+  notifyRolesLater(["orders.order.confirm"], [d.createdBy as string], { title, message, type, entityType: "Dispatch", entityId: d._id as string }, ctx.employeeId);
 
 export async function markPacked(ctx: AuthContext, scope: Scope, id: string) {
   const { d } = await loadDispatch(ctx, scope, id);
