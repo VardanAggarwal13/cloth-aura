@@ -87,7 +87,7 @@ export function CustomerDetailPage({ initial }: { initial?: Customer }) {
             <dl className="mt-1.5 grid gap-0.5 text-sm text-muted-foreground">
               <div>{c.customerCode}{c.customerType === "B2B" && c.gstNumber ? <> · <span className="font-medium text-foreground">GST No:</span> {c.gstNumber}</> : null}</div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5">
-                <a href={`tel:${c.mobile}`} className="flex items-center gap-1.5 hover:text-foreground"><Phone className="size-3.5" /> {c.mobile}</a>
+                {c.mobile ? <a href={`tel:${c.mobile}`} className="flex items-center gap-1.5 hover:text-foreground"><Phone className="size-3.5" /> {c.mobile}</a> : <span className="flex items-center gap-1.5"><Phone className="size-3.5" /> No mobile number yet</span>}
                 {c.email && <a href={`mailto:${c.email}`} className="flex items-center gap-1.5 hover:text-foreground"><Mail className="size-3.5" /> {c.email}</a>}
               </div>
             </dl>
@@ -121,7 +121,7 @@ export function CustomerDetailPage({ initial }: { initial?: Customer }) {
             <KeyValue items={[
               { label: "Name", value: c.name },
               { label: "Business", value: c.companyName },
-              { label: "Mobile", value: <a className="hover:underline" href={`tel:${c.mobile}`}>{c.mobile}</a> },
+              { label: "Mobile", value: c.mobile ? <a className="hover:underline" href={`tel:${c.mobile}`}>{c.mobile}</a> : undefined },
               { label: "Alternate", value: c.alternateMobile },
               { label: "Email", value: c.email },
               { label: "GSTIN", value: c.gstNumber },

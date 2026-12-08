@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Types } from "mongoose";
 import { AppError, businessRule, notFound } from "@/lib/errors/app-error";
-import { listQuery, objectId, pageMeta, sortSpec } from "@/lib/api/pagination";
+import { containsRegex, listQuery, objectId, pageMeta, sortSpec } from "@/lib/api/pagination";
 import { withTransaction } from "@/lib/database/mongo";
 import { castFilter, lookupOne, type RowOf } from "@/lib/database/lookup";
 import { nextCode } from "@/modules/counters/counter.model";
@@ -79,8 +79,51 @@ async function recordOnAccountPayment(ctx: AuthContext, scope: Scope, input: z.i
   }
 }
 
+/**
+ * Money received from a PARTY (no order chosen). It is applied to the party's open orders, oldest first, so every order's
+ * paid / still-due figures and the party's total balance fall together. One payment record is written per order it reaches,
+ * so each can still be viewed, corrected or refunded on its own. All-or-nothing: a payment larger than the total due is refused.
+ * A party with no open orders at all falls back to an "old balance" payment (money from before the system).
+ */
+async function recordPartyPayment(ctx: AuthContext, scope: Scope, input: z.infer<typeof paymentCreate>) {
+  const customerId = new Types.ObjectId(input.customerId);
+  const customer = await Customer.findById(customerId).select("assignedTo createdBy name companyName").lean<{ assignedTo?: Types.ObjectId; createdBy?: Types.ObjectId; name: string; companyName?: string }>();
+  if (!customer) throw notFound("Customer");
+  await assertAccess(ctx, scope, customer);
+  const open = { customerId, status: { $nin: NOT_PAYABLE }, outstandingAmount: { $gt: 0 } };
+  if (!(await Order.exists(open))) return recordOnAccountPayment(ctx, scope, input);
+  try {
+    const result = await withTransaction(async (session) => {
+      const orders = await Order.find(open).sort({ createdAt: 1, _id: 1 }).select("_id orderNumber outstandingAmount").session(session).lean<{ _id: Types.ObjectId; orderNumber: string; outstandingAmount: number }[]>();
+      const due = orders.reduce((a, o) => a + o.outstandingAmount, 0);
+      if (input.amount > due) throw new AppError("BUSINESS_RULE_VIOLATION", `The payment is more than the ${"₹" + (due / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })} this party still owes`);
+      let left = input.amount;
+      const made: { _id: Types.ObjectId; paymentNumber: string; orderNumber: string; amount: number }[] = [];
+      for (const o of orders) {
+        if (left <= 0) break;
+        const part = Math.min(left, o.outstandingAmount);
+        // Guarded per order: a concurrent payment that already took this balance makes the whole transaction retry or fail.
+        const updated = await Order.findOneAndUpdate({ _id: o._id, outstandingAmount: { $gte: part } }, { $inc: { paidAmount: part, outstandingAmount: -part } }, { session, returnDocument: "after" });
+        if (!updated) throw new AppError("BUSINESS_RULE_VIOLATION", "A balance changed while saving. Please try again.");
+        await Order.updateOne({ _id: o._id }, { paymentStatus: paymentStatusOf(updated.grandTotal, updated.paidAmount, updated.outstandingAmount, false) }, { session });
+        const paymentNumber = await nextCode("payment", "PAY", 5, session);
+        const [p] = await Payment.create([{ amount: part, paymentMethod: input.paymentMethod, paymentMethodDetail: input.paymentMethod === "other" ? input.paymentMethodDetail || undefined : undefined, transactionReference: input.transactionReference, notes: input.notes, paymentNumber, orderId: o._id, customerId, receivedBy: ctx.employeeId, paidAt: input.paidAt ?? new Date() }], { session });
+        await recordAudit({ actorId: ctx.employeeId, action: "payment.create", module: "payments", entityType: "Payment", entityId: p._id, after: { paymentNumber, amount: part, method: input.paymentMethod, orderId: String(o._id), customerId: String(customerId), partyPayment: true } }, session);
+        made.push({ _id: p._id, paymentNumber, orderNumber: o.orderNumber, amount: part });
+        left -= part;
+      }
+      return made;
+    });
+    notifyLater([customer.assignedTo, customer.createdBy], { title: "Payment received", message: `₹${(input.amount / 100).toFixed(2)} received from ${customer.companyName || customer.name}`, type: "payment.received", entityType: "Payment", entityId: result[0]._id }, ctx.employeeId);
+    return { _id: result[0]._id, paymentNumber: result[0].paymentNumber, amount: input.amount, allocations: result };
+  } catch (e) {
+    if ((e as { code?: number })?.code === 11000) throw new AppError("PAYMENT_ALREADY_PROCESSED", "A payment with this transaction reference was already recorded for one of this party's orders");
+    throw e;
+  }
+}
+
 export async function recordPayment(ctx: AuthContext, scope: Scope, input: z.infer<typeof paymentCreate>) {
-  if (!input.orderId) return recordOnAccountPayment(ctx, scope, input);
+  if (!input.orderId) return recordPartyPayment(ctx, scope, input);
   const pre = await loadScoped<{ customerId: Types.ObjectId; status: string }>(Order, input.orderId, scope, ctx, "Order");
   if (NOT_PAYABLE.includes(pre.status)) throw businessRule(pre.status === "cancelled" ? "This order is cancelled" : "Payments can be recorded once the order is confirmed");
   const paymentNumber = await nextCode("payment", "PAY");
@@ -270,4 +313,37 @@ export async function deletePayment(ctx: AuthContext, scope: Scope, id: string) 
     await recordAudit({ actorId: ctx.employeeId, action: "payment.delete", module: "payments", entityType: "Payment", entityId: id, before: { paymentNumber: pay.paymentNumber, amount: pay.amount, paymentMethod: pay.paymentMethod, orderId: String(orderId) } }, session);
     return { _id: id, paymentNumber: pay.paymentNumber };
   });
+}
+
+export const dueListQuery = listQuery(["due", "oldest"] as const, "due").extend({ search: z.string().trim().max(80).optional() });
+
+/**
+ * Who still owes money: open orders grouped by customer, biggest balance first. One round-trip ($facet returns the page,
+ * the party count and the grand total together). `orderId` is only meaningful when the party has a single open order.
+ */
+export async function listDues(ctx: AuthContext, scope: Scope, q: z.infer<typeof dueListQuery>) {
+  const filter: Record<string, unknown> = { ...(await scopeFilter(ctx, scope)), status: { $nin: ["draft", "pending_confirmation", "cancelled"] }, outstandingAmount: { $gt: 0 } };
+  if (q.search) filter.$and = [{ $or: [{ "customerSnapshot.name": containsRegex(q.search) }, { "customerSnapshot.companyName": containsRegex(q.search) }] }];
+  const sort: Record<string, 1 | -1> = q.sortBy === "oldest" ? { oldest: q.sortOrder === "asc" ? 1 : -1, _id: 1 } : { due: q.sortOrder === "asc" ? 1 : -1, _id: 1 };
+  const [res] = await Order.aggregate<{
+    rows: { _id: Types.ObjectId; due: number; orders: number; oldest: Date; orderId: Types.ObjectId; name?: string; companyName?: string; mobile?: string }[];
+    totals: { parties: number; due: number }[];
+  }>([
+    { $match: castFilter(Order, filter) },
+    { $group: { _id: "$customerId", due: { $sum: "$outstandingAmount" }, orders: { $sum: 1 }, oldest: { $min: "$createdAt" }, orderId: { $first: "$_id" }, name: { $first: "$customerSnapshot.name" }, companyName: { $first: "$customerSnapshot.companyName" }, mobile: { $first: "$customerSnapshot.mobile" } } },
+    {
+      $facet: {
+        rows: [{ $sort: sort }, { $skip: (q.page - 1) * q.limit }, { $limit: q.limit }],
+        totals: [{ $group: { _id: null, parties: { $sum: 1 }, due: { $sum: "$due" } } }],
+      },
+    },
+  ]);
+  const parties = res?.totals[0]?.parties ?? 0;
+  return {
+    rows: (res?.rows ?? []).map((r) => ({
+      customerId: String(r._id), customerName: r.companyName || r.name, mobile: r.mobile, due: r.due, orders: r.orders, oldest: r.oldest,
+      orderId: r.orders === 1 ? String(r.orderId) : undefined,
+    })),
+    meta: { ...pageMeta(q, parties), totalDue: res?.totals[0]?.due ?? 0 },
+  };
 }

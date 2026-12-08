@@ -187,7 +187,7 @@ export function EmployeesPage({ initial }: { initial?: ListInitialData<EmployeeR
       <PageHeader title="Employees" description="Staff accounts. Roles are assigned here; what each role can do is set under Roles & permissions."
         actions={<PermissionGate permission="employees.employee.manage"><Button onClick={() => setOpen(true)}><Plus /> New employee</Button></PermissionGate>} />
       <div className="mb-4"><SearchInput value={list.searchInput} onChange={list.setSearchInput} placeholder="Search name or email" /></div>
-      <DataTable columns={columns} data={list.rows} loading={list.loading} error={list.error} onRetry={list.refetch} page={list.page} totalPages={list.totalPages} total={list.total} onPageChange={list.setPage} emptyTitle="No employees found" />
+      <DataTable columns={columns} data={list.rows} loading={list.loading} error={list.error} onRetry={list.refetch} page={list.page} totalPages={list.totalPages} total={list.total} onPageChange={list.setPage} pageSize={list.limit} onPageSizeChange={list.setLimit} emptyTitle="No employees found" />
       <EmployeeForm open={open} onOpenChange={setOpen} onSaved={list.refetch} />
     </>
   );

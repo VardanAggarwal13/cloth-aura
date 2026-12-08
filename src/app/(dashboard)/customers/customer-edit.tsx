@@ -31,7 +31,7 @@ export interface EditableCustomer {
   name: string;
   companyName?: string;
   customerType: "B2B" | "B2C";
-  mobile: string;
+  mobile?: string;
   alternateMobile?: string;
   email?: string;
   gstNumber?: string;
@@ -59,7 +59,7 @@ export function CustomerEdit({ customer, open, onOpenChange, onSaved }: { custom
   const canAssign = can("customers.customer.assign") && can("employees.employee.read");
   const [v, setV] = useState({
     customerType: customer.customerType,
-    name: customer.name, companyName: customer.companyName ?? "", mobile: customer.mobile, alternateMobile: customer.alternateMobile ?? "",
+    name: customer.name, companyName: customer.companyName ?? "", mobile: customer.mobile ?? "", alternateMobile: customer.alternateMobile ?? "",
     email: customer.email ?? "", gstNumber: customer.gstNumber ?? "", status: customer.status,
     creditEnabled: customer.creditSettings?.creditEnabled ?? false,
     creditLimit: customer.creditSettings?.creditLimit != null ? paiseToRupeesInput(customer.creditSettings.creditLimit) : "",

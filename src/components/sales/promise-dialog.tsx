@@ -147,15 +147,16 @@ export function PromiseDialog({ open, onOpenChange, onSaved, promise, customerId
 
 /** Step before recording a payment from the Payments page (or a promise with no order): which order is this money for? */
 export function PickOrderDialog({ open, onOpenChange, customerId, customerName, onPicked }: {
-  open: boolean; onOpenChange: (o: boolean) => void; customerId?: string; customerName?: string; onPicked: (o: OrderOption | null, customer: { id: string; name: string }) => void;
+  open: boolean; onOpenChange: (o: boolean) => void; customerId?: string; customerName?: string; onPicked: (o: OrderOption | null, customer: { id: string; name: string }, partyDue?: number) => void;
 }) {
   const [customer, setCustomer] = useState<PickerOption | null>(null);
   const cid = customerId ?? customer?.id;
   const { orders, loading } = useOpenOrders(cid);
   const [order, setOrder] = useState<string>("");
   const NO_ORDER = "none";
+  const partyDue = orders.reduce((a, o) => a + o.outstandingAmount, 0);
   const items = [
-    { value: NO_ORDER, label: "No order: old / previous balance" },
+    { value: NO_ORDER, label: orders.length > 0 ? `Whole party balance · ${formatINR(partyDue)} due (taken from the oldest orders first)` : "No open order: old / previous balance" },
     ...orders.map((o) => ({ value: o._id, label: `${o.orderNumber} · ${formatINR(o.outstandingAmount)} due of ${formatINR(o.grandTotal)}` })),
   ];
   const chosen = order && order !== NO_ORDER ? orders.find((o) => o._id === order) : undefined;
@@ -164,12 +165,12 @@ export function PickOrderDialog({ open, onOpenChange, customerId, customerName, 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
-        <DialogHeader><DialogTitle>Record payment</DialogTitle><DialogDescription>Choose the customer. Link the money to an order, or record it as an old balance if they owed it from before you used this system.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Record payment</DialogTitle><DialogDescription>Choose the party. The money is taken off their total balance (oldest orders first), or pick one specific order if it is for that order only.</DialogDescription></DialogHeader>
         <div className="grid gap-3">
           {customerId ? <p className="text-sm"><span className="text-muted-foreground">Customer: </span><span className="font-medium">{customerName}</span></p> : (
             <FormField label="Customer" htmlFor="po-customer" required><CustomerPicker id="po-customer" value={customer} onChange={(c) => { setCustomer(c); setOrder(""); }} allowCreate={false} /></FormField>
           )}
-          <FormField label="What is this payment for?" htmlFor="po-order" required hint={cid && !loading && orders.length === 0 ? "No confirmed order with money due, so it can be recorded as an old balance." : undefined}>
+          <FormField label="What is this payment for?" htmlFor="po-order" required hint={cid && !loading && orders.length === 0 ? "This party has no order with money due, so it will be recorded as an old balance." : undefined}>
             <Select items={items} value={order} onValueChange={(v) => setOrder(v ?? "")} disabled={!cid}>
               <SelectTrigger id="po-order" className="w-full"><SelectValue placeholder={cid ? "Choose an order or old balance" : "Choose the customer first"} /></SelectTrigger>
               <SelectContent>{items.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
@@ -178,7 +179,7 @@ export function PickOrderDialog({ open, onOpenChange, customerId, customerName, 
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button disabled={!ready} onClick={() => { if (ready && who) { onOpenChange(false); onPicked(chosen ?? null, who); } }}>Continue</Button>
+          <Button disabled={!ready} onClick={() => { if (ready && who) { onOpenChange(false); onPicked(chosen ?? null, who, !chosen && orders.length > 0 ? partyDue : undefined); } }}>Continue</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

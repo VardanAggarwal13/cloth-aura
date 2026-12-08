@@ -47,7 +47,7 @@ const baseColumns: AppColumn<CustomerRow>[] = [
     ),
   },
   { accessorKey: "customerType", header: "Type", cell: ({ row }) => <StatusBadge status={row.original.customerType} /> },
-  { accessorKey: "mobile", header: "Mobile", cell: ({ row }) => <a href={`tel:${row.original.mobile}`} className="tabular-nums hover:underline">{row.original.mobile}</a> },
+  { accessorKey: "mobile", header: "Mobile", cell: ({ row }) => row.original.mobile ? <a href={`tel:${row.original.mobile}`} className="tabular-nums hover:underline">{row.original.mobile}</a> : <span className="text-muted-foreground">—</span> },
   { accessorKey: "assignedToName", header: "Assigned to", cell: ({ row }) => row.original.assignedToName ?? <span className="text-muted-foreground">Unassigned</span> },
   { accessorKey: "status", header: "Status", cell: ({ row }) => <StatusBadge status={row.original.status} /> },
   { accessorKey: "createdAt", header: "Added", cell: ({ row }) => formatDate(row.original.createdAt) },
@@ -145,7 +145,7 @@ export function CustomersPage({ initial }: { initial?: ListInitialData<CustomerR
         page={list.page}
         totalPages={list.totalPages}
         total={list.total}
-        onPageChange={list.setPage}
+        onPageChange={list.setPage} pageSize={list.limit} onPageSizeChange={list.setLimit}
         emptyTitle={list.searchInput || Object.values(list.filters).some(Boolean) ? "No customers match your filters" : "No customers yet"}
         emptyHint="Customers assigned to you or created by you appear here, depending on your access."
       />

@@ -34,11 +34,16 @@ interface DataTableProps<T extends RowData> {
   totalPages: number;
   total: number;
   onPageChange: (page: number) => void;
+  /** Rows per page. Give both to show the "Rows per page" choice in the footer. */
+  pageSize?: number;
+  onPageSizeChange?: (size: number) => void;
   emptyTitle?: string;
   emptyHint?: string;
   onRowClick?: (row: T) => void;
   /** Where a row leads. The destination is prefetched on hover/focus and the row works with the keyboard. */
   rowHref?: (row: T) => string;
+  /** A purpose-built card for a record (phones and tablets, in two columns from lg), instead of the generic label/value card. Wide desktops (xl) keep the table. */
+  renderCard?: (row: T) => React.ReactNode;
 }
 
 /** One table for every module: server-side pagination, loading skeleton, empty + error states. */
@@ -58,10 +63,13 @@ export function DataTable<T extends RowData>({
   totalPages,
   total,
   onPageChange,
+  pageSize,
+  onPageSizeChange,
   emptyTitle = "Nothing here yet",
   emptyHint,
   onRowClick,
   rowHref,
+  renderCard,
 }: DataTableProps<T>) {
   const router = useRouter();
   const table = useTable({ features: tableCoreFeatures, columns, data });
@@ -69,7 +77,7 @@ export function DataTable<T extends RowData>({
   return (
     <div className="overflow-hidden rounded-2xl border bg-card shadow-[0_1px_3px_rgb(80_60_160/0.06),0_8px_24px_-12px_rgb(80_60_160/0.10)]">
       {/* Phones: one card per record (label/value pairs) instead of a sideways-scrolling table */}
-      <ul className="grid divide-y md:hidden" aria-busy={loading || undefined}>
+      <ul className={cn("grid divide-y md:hidden", renderCard && "gap-3 divide-y-0 bg-muted/30 p-3 max-md:grid-cols-1 md:grid md:grid-cols-1 lg:grid-cols-2 xl:hidden")} aria-busy={loading || undefined}>
         {loading && !data.length
           ? Array.from({ length: 4 }).map((_, i) => (
               <li key={i} className="grid gap-2 p-4">
@@ -78,7 +86,9 @@ export function DataTable<T extends RowData>({
                 <Skeleton className="h-4 w-3/5" />
               </li>
             ))
-          : table.getRowModel().rows.map((row) => {
+          : renderCard
+            ? table.getRowModel().rows.map((row) => <li key={row.id} className={cn(loading && "opacity-60 transition-opacity")}>{renderCard(row.original)}</li>)
+            : table.getRowModel().rows.map((row) => {
               const cells = row.getAllCells();
               const open = rowHref ? () => router.push(rowHref(row.original) as Route) : onRowClick ? () => onRowClick(row.original) : undefined;
               const go = open ? (e?: React.SyntheticEvent) => { if (!(e && fromControl(e))) open(); } : undefined;
@@ -99,7 +109,7 @@ export function DataTable<T extends RowData>({
                           return (
                             <div key={cell.id} className={cn("flex min-w-0 items-center justify-between gap-3", i === 0 && "text-base font-semibold")}>
                               {label && i > 0 && <span className="shrink-0 text-xs text-muted-foreground">{label}</span>}
-                              <span className={cn("min-w-0 break-words", i > 0 && label && "text-right")}><table.FlexRender cell={cell} /></span>
+                              <span className={cn("min-w-0 break-words", i > 0 && label && "text-right",)}><table.FlexRender cell={cell} /></span>
                               {i === 0 && actions && <span className="ml-auto shrink-0"><table.FlexRender cell={actions} /></span>}
                             </div>
                           );
@@ -112,7 +122,7 @@ export function DataTable<T extends RowData>({
             })}
       </ul>
 
-      <div className="hidden overflow-x-auto md:block">
+      <div className={cn("hidden overflow-x-auto", renderCard ? "xl:block" : "md:block")}>
         <Table>
           <TableHeader>
             {table.getHeaderGroups().map((hg) => (
@@ -185,9 +195,24 @@ export function DataTable<T extends RowData>({
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-sm text-muted-foreground">
-        <span>
-          {total.toLocaleString("en-IN")} {total === 1 ? "record" : "records"}
-        </span>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <span>
+            {total.toLocaleString("en-IN")} {total === 1 ? "record" : "records"}
+          </span>
+          {pageSize && onPageSizeChange && (
+            <label className="flex items-center gap-2">
+              <span>Rows per page</span>
+              <select
+                value={pageSize}
+                onChange={(e) => onPageSizeChange(Number(e.target.value))}
+                disabled={loading}
+                className="h-8 rounded-lg border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+              >
+                {[10, 20, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+          )}
+        </div>
         <nav aria-label="Pagination" className="flex max-w-full flex-wrap items-center gap-1">
           <Button variant="outline" size="icon-sm" aria-label="Previous page" disabled={page <= 1 || loading} onClick={() => onPageChange(page - 1)}>
             <ChevronLeft />

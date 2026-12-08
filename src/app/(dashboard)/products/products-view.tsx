@@ -252,7 +252,7 @@ export function ProductsPage({ initial }: { initial?: ListInitialData<ProductRow
         page={list.page}
         totalPages={list.totalPages}
         total={list.total}
-        onPageChange={list.setPage}
+        onPageChange={list.setPage} pageSize={list.limit} onPageSizeChange={list.setLimit}
         emptyTitle={list.searchInput ? "No products match your search" : "No products yet"}
         emptyHint="Create your first product to start building the catalogue."
       />

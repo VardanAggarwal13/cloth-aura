@@ -25,15 +25,15 @@ const toLocalInput = (iso: string) => new Date(new Date(iso).getTime() + 19_800_
  * `outstanding` is what is still due on the order; when editing, the payment's own amount can be re-used on top of it.
  * `onSaved` receives the id of the payment that was recorded and the amount (paise) actually entered.
  */
-export function PaymentDialog({ orderId, customerId, customerName, outstanding, open, onOpenChange, onSaved, payment, defaultAmount }: {
+export function PaymentDialog({ orderId, customerId, customerName, outstanding, partyDue, open, onOpenChange, onSaved, payment, defaultAmount }: {
   /** Leave `orderId` out to record money on account (an old balance with no order); then `customerId` is required. */
-  orderId?: string; customerId?: string; customerName?: string; outstanding?: number; open: boolean; onOpenChange: (o: boolean) => void; onSaved: (paymentId?: string, amount?: number) => void; payment?: EditablePayment; defaultAmount?: number;
+  orderId?: string; customerId?: string; customerName?: string; outstanding?: number; /** Party mode (no order): the party's total still due, in paise. The payment is spread over their oldest orders. */ partyDue?: number; open: boolean; onOpenChange: (o: boolean) => void; onSaved: (paymentId?: string, amount?: number) => void; payment?: EditablePayment; defaultAmount?: number;
 }) {
   const editing = !!payment;
   const key = useRef(crypto.randomUUID());
   const onAccount = !orderId;
-  const limit = onAccount ? Number.POSITIVE_INFINITY : (outstanding ?? 0) + (payment?.amount ?? 0);
-  const [amount, setAmount] = useState(payment ? paiseToRupeesInput(payment.amount) : onAccount ? (defaultAmount ? paiseToRupeesInput(defaultAmount) : "") : paiseToRupeesInput(Math.min(defaultAmount ?? outstanding ?? 0, outstanding ?? 0)));
+  const limit = onAccount ? (partyDue ?? Number.POSITIVE_INFINITY) : (outstanding ?? 0) + (payment?.amount ?? 0);
+  const [amount, setAmount] = useState(payment ? paiseToRupeesInput(payment.amount) : onAccount ? (defaultAmount ? paiseToRupeesInput(Math.min(defaultAmount, partyDue ?? defaultAmount)) : "") : paiseToRupeesInput(Math.min(defaultAmount ?? outstanding ?? 0, outstanding ?? 0)));
   const [method, setMethod] = useState(payment?.paymentMethod ?? "upi");
   const [detail, setDetail] = useState(payment?.paymentMethodDetail ?? "");
   const [reference, setReference] = useState(payment?.transactionReference ?? "");
@@ -46,7 +46,7 @@ export function PaymentDialog({ orderId, customerId, customerName, outstanding, 
     setError(null);
     const paise = rupeesToPaise(amount);
     if (!paise || paise <= 0) return setError("Enter the amount received, like 20000 or 1250.50.");
-    if (paise > limit) return setError(`That is more than the ${formatINR(limit)} that can be recorded on this order.`);
+    if (paise > limit) return setError(onAccount ? `That is more than the ${formatINR(limit)} this party owes.` : `That is more than the ${formatINR(limit)} that can be recorded on this order.`);
     if (method === "other" && !detail.trim()) return setError("Tell us which method it was, for example “Paytm wallet”.");
     setBusy(true);
     try {
@@ -83,13 +83,15 @@ export function PaymentDialog({ orderId, customerId, customerName, outstanding, 
         <DialogHeader>
           <DialogTitle>{editing ? `Edit ${payment.paymentNumber}` : "Record payment"}</DialogTitle>
           <DialogDescription>
-            {onAccount
+            {onAccount && partyDue != null
+              ? `${customerName ?? "This party"} owes ${formatINR(partyDue)} in total. What you enter is taken off their balance, oldest orders first.`
+              : onAccount
               ? `Old balance${customerName ? ` from ${customerName}` : ""}, not linked to any order. Use this for money a customer owed from before you started using the system.`
               : editing ? `Up to ${formatINR(limit)} can be recorded on this order. Changing the amount updates the order’s balance.` : `${formatINR(outstanding ?? 0)} is still due on this order.`}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-3 min-[420px]:grid-cols-2">
             <FormField label="Amount (₹)" htmlFor="pay-amount" required><Input id="pay-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></FormField>
             <FormField label="Method" htmlFor="pay-method">
               <Select items={METHOD_ITEMS} value={method} onValueChange={(v) => setMethod(v ?? "upi")}>
@@ -101,7 +103,7 @@ export function PaymentDialog({ orderId, customerId, customerName, outstanding, 
           {method === "other" && (
             <FormField label="Which method?" htmlFor="pay-method-detail" required hint="Saved with the payment, so you can see it later."><Input id="pay-method-detail" maxLength={100} placeholder="e.g. Paytm wallet, gift voucher" value={detail} onChange={(e) => setDetail(e.target.value)} /></FormField>
           )}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-3 min-[420px]:grid-cols-2">
             <FormField label="Reference" htmlFor="pay-ref" hint="UPI / bank ID or cheque no."><Input id="pay-ref" value={reference} onChange={(e) => setReference(e.target.value)} /></FormField>
             <FormField label="Received on" htmlFor="pay-date" hint={editing ? undefined : "Leave empty for now"}><Input id="pay-date" type="datetime-local" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} /></FormField>
           </div>

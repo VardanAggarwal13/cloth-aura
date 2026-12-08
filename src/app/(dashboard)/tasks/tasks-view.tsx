@@ -179,7 +179,7 @@ export function TasksPage({ initial }: { initial?: ListInitialData<Row> }) {
           className={cn("inline-flex h-8 items-center rounded-lg border px-3 text-sm font-medium transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring", view === "all" && "border-primary bg-primary/10 text-primary")}>All tasks</button>
       </div>
 
-      <DataTable columns={columns} data={list.rows} loading={list.loading} error={list.error} onRetry={list.refetch} page={list.page} totalPages={list.totalPages} total={list.total} onPageChange={list.setPage}
+      <DataTable columns={columns} data={list.rows} loading={list.loading} error={list.error} onRetry={list.refetch} page={list.page} totalPages={list.totalPages} total={list.total} onPageChange={list.setPage} pageSize={list.limit} onPageSizeChange={list.setLimit}
         emptyTitle={VIEWS.find((v) => v.value === view)?.value === "open" ? "Nothing to do" : "No tasks here"} emptyHint={view === "open" ? "You are all caught up. Use “New task” to give someone a job." : "No tasks match this view."} />
 
       {form !== undefined && <TaskForm key={form?._id ?? "new"} task={form} onClose={() => setForm(undefined)} onSaved={refetch} />}

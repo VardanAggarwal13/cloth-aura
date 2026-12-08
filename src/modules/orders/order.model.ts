@@ -81,6 +81,8 @@ orderSchema.index({ assignedTo: 1, status: 1 });
 orderSchema.index({ confirmedAt: -1, status: 1 }); // sales and product reports filter on the confirmation date
 orderSchema.index({ "customerSnapshot.name": 1 }); // the order list searches by customer name
 orderSchema.index({ createdAt: -1 }); // the default order of the list
+// "Who owes money": open balances only, so the index stays small however many paid orders there are.
+orderSchema.index({ customerId: 1, outstandingAmount: 1 }, { partialFilterExpression: { outstandingAmount: { $gt: 0 } } });
 // One order per quotation: makes conversion idempotent at the database level.
 orderSchema.index({ quotationId: 1 }, { unique: true, partialFilterExpression: { quotationId: { $type: "objectId" } } });
 

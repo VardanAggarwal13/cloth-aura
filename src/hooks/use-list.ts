@@ -6,6 +6,11 @@ import { api, buildQuery, type ApiResult } from "@/lib/api/client";
 import { LIST_PARAM_PREFIX, writeUrlParams } from "@/lib/nav/url-state";
 
 type Filters = Record<string, string | undefined>;
+
+/** Rows-per-page choices (the API accepts at most 100). The choice is remembered on this device. */
+export const PAGE_SIZES = [10, 20, 50, 100] as const;
+const SIZE_KEY = "cloth-aura.page-size";
+const validSize = (v: unknown): number | undefined => (PAGE_SIZES as readonly number[]).includes(Number(v)) ? Number(v) : undefined;
 const EMPTY: never[] = [];
 const EMPTY_FILTERS: Filters = {};
 
@@ -22,7 +27,7 @@ export interface ListInitialData<T> {
 }
 
 /** `initial` = the first page (default sort, no filters) already loaded on the server: shown immediately, first request skipped. */
-export function useList<T>(path: string, { initialSort = "createdAt", limit = 20, initial, initialFilters = EMPTY_FILTERS }: { initialSort?: string; limit?: number; initial?: ListInitialData<T>; initialFilters?: Filters } = {}) {
+export function useList<T>(path: string, { initialSort = "createdAt", limit: defaultLimit = 20, initial, initialFilters = EMPTY_FILTERS }: { initialSort?: string; limit?: number; initial?: ListInitialData<T>; initialFilters?: Filters } = {}) {
   // The list's page, search, sort and filters live in the URL (?page=2&q=sharma&f_status=new), so coming back from a
   // detail page, refreshing, or sharing the link shows the same view instead of resetting it.
   const sp = useSearchParams();
@@ -31,6 +36,7 @@ export function useList<T>(path: string, { initialSort = "createdAt", limit = 20
     for (const [k, v] of sp.entries()) if (k.startsWith(LIST_PARAM_PREFIX)) filters[k.slice(LIST_PARAM_PREFIX.length)] = v || undefined;
     const [sortBy, sortOrder] = (sp.get("sort") ?? "").split(":");
     return {
+      limit: validSize(sp.get("limit")) ?? defaultLimit,
       page: Math.max(1, Number(sp.get("page")) || 1),
       search: (sp.get("q") ?? "").trim(),
       filters,
@@ -38,6 +44,7 @@ export function useList<T>(path: string, { initialSort = "createdAt", limit = 20
     };
   })[0];
   const [page, setPage] = useState(fromUrl.page);
+  const [limit, setLimitState] = useState<number>(fromUrl.limit);
   const [searchInput, setSearchInput] = useState(fromUrl.search);
   const [search, setSearch] = useState(fromUrl.search);
   const [filters, setFilters] = useState<Filters>(fromUrl.filters);
@@ -45,8 +52,8 @@ export function useList<T>(path: string, { initialSort = "createdAt", limit = 20
   const [nonce, setNonce] = useState(0);
   const [result, setResult] = useState<{ key: string; rows: T[]; total: number; totalPages: number; meta?: Record<string, unknown>; error: string | null } | null>(() =>
     // The server preloaded the DEFAULT first page; it is only valid when the URL asks for that same view.
-    initial && JSON.stringify([fromUrl.page, fromUrl.search, fromUrl.sort, fromUrl.filters]) === JSON.stringify([1, "", { sortBy: initialSort, sortOrder: "desc" }, initialFilters])
-      ? { key: JSON.stringify([path, 1, limit, "", { sortBy: initialSort, sortOrder: "desc" }, initialFilters, 0]), rows: initial.rows, total: initial.total, totalPages: initial.totalPages, meta: initial.meta, error: null }
+    initial && fromUrl.limit === defaultLimit && JSON.stringify([fromUrl.page, fromUrl.search, fromUrl.sort, fromUrl.filters]) === JSON.stringify([1, "", { sortBy: initialSort, sortOrder: "desc" }, initialFilters])
+      ? { key: JSON.stringify([path, 1, defaultLimit, "", { sortBy: initialSort, sortOrder: "desc" }, initialFilters, 0]), rows: initial.rows, total: initial.total, totalPages: initial.totalPages, meta: initial.meta, error: null }
       : null,
   );
   const abort = useRef<AbortController | null>(null);
@@ -62,10 +69,28 @@ export function useList<T>(path: string, { initialSort = "createdAt", limit = 20
     return () => clearTimeout(t);
   }, [searchInput]);
 
+  // A page size chosen earlier on this device applies when the link itself does not name one. Read after mount, so the
+  // server-rendered first page still hydrates cleanly.
+  useEffect(() => {
+    if (sp.get("limit")) return;
+    const saved = validSize(localStorage.getItem(SIZE_KEY));
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- syncing from localStorage (an external store) after mount, to keep hydration identical to the server render
+    if (saved && saved !== defaultLimit) setLimitState(saved);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount only
+  }, []);
+  const setLimit = useCallback((n: number) => {
+    const size = validSize(n);
+    if (!size) return;
+    setLimitState(size);
+    setPage(1);
+    try { localStorage.setItem(SIZE_KEY, String(size)); } catch { /* private mode: the choice just isn't remembered */ }
+  }, []);
+
   // Mirror the view into the address bar (replaceState: no extra history entries, no server round-trip).
   useEffect(() => {
     const updates: Record<string, string | undefined> = {
       page: page > 1 ? String(page) : undefined,
+      limit: limit !== defaultLimit ? String(limit) : undefined,
       q: search || undefined,
       sort: sort.sortBy !== initialSort || sort.sortOrder !== "desc" ? `${sort.sortBy}:${sort.sortOrder}` : undefined,
     };
@@ -76,7 +101,7 @@ export function useList<T>(path: string, { initialSort = "createdAt", limit = 20
     }
     writeUrlParams(updates);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initialFilters/initialSort are constants of the page
-  }, [page, search, sort, filters]);
+  }, [page, limit, search, sort, filters]);
 
   useEffect(() => {
     if (result?.key === key) return; // server-provided first page is already showing
@@ -101,6 +126,8 @@ export function useList<T>(path: string, { initialSort = "createdAt", limit = 20
     ...state,
     page,
     setPage,
+    limit,
+    setLimit,
     searchInput,
     setSearchInput,
     filters,

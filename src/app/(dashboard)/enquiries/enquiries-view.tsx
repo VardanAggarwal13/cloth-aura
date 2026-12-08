@@ -94,7 +94,7 @@ export function EnquiriesPage({ initial }: { initial?: ListInitialData<EnquiryRo
           <SelectContent>{STATUS_ITEMS.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
         </Select>
       </div>
-      <DataTable columns={columns} data={list.rows} loading={list.loading} error={list.error} onRetry={list.refetch} page={list.page} totalPages={list.totalPages} total={list.total} onPageChange={list.setPage}
+      <DataTable columns={columns} data={list.rows} loading={list.loading} error={list.error} onRetry={list.refetch} page={list.page} totalPages={list.totalPages} total={list.total} onPageChange={list.setPage} pageSize={list.limit} onPageSizeChange={list.setLimit}
         emptyTitle="No enquiries yet" emptyHint="Create one when a customer calls or walks in." />
       <EnquiryForm open={open} onOpenChange={setOpen} />
       {editId && <EditEnquiry id={editId} onClose={() => setEditId(null)} onSaved={list.refetch} />}
