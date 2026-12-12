@@ -6,7 +6,13 @@ export type DispatchStatus = (typeof DISPATCH_STATUSES)[number];
 const dispatchSchema = new Schema(
   {
     dispatchNumber: { type: String, required: true },
-    orderId: { type: Schema.Types.ObjectId, ref: "Order", required: true },
+    /** Null on a direct dispatch: a shipment entered straight on the Dispatches page, with no order behind it. */
+    orderId: { type: Schema.Types.ObjectId, ref: "Order", default: null },
+    /** Direct dispatch: who it goes to. `customerId` is set when the party was picked from the customer list. */
+    customerId: { type: Schema.Types.ObjectId, ref: "Customer", default: null },
+    partyName: { type: String, trim: true },
+    /** Direct dispatch: how many packages go to the party. Order-based dispatches count pieces in `items` instead. */
+    packageCount: { type: Number, default: 0, min: 0 },
     items: [
       {
         orderItemId: { type: Schema.Types.ObjectId, required: true },
@@ -40,6 +46,8 @@ const dispatchSchema = new Schema(
 );
 dispatchSchema.index({ dispatchNumber: 1 }, { unique: true });
 dispatchSchema.index({ orderId: 1, status: 1 });
+dispatchSchema.index({ customerId: 1, createdAt: -1 }, { partialFilterExpression: { customerId: { $type: "objectId" } } });
+dispatchSchema.index({ createdBy: 1, createdAt: -1 }); // direct dispatches are scoped by who created them
 dispatchSchema.index({ status: 1, createdAt: -1 });
 dispatchSchema.index({ "courier.trackingNumber": 1 }, { partialFilterExpression: { "courier.trackingNumber": { $type: "string" } } });
 

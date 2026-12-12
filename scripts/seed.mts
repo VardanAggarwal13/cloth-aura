@@ -31,18 +31,24 @@ const TEMPLATES: { name: string; description: string; isSystem?: boolean; grants
   },
   {
     name: "Sales Executive",
-    description: "Handles own assigned customers, enquiries, quotations and orders",
+    description: "Handles own assigned customers, enquiries, quotations, orders and dispatches",
     grants: [
       ...all(mod("customers", "enquiries", "quotations", "orders", "digital_samples", "tasks"), "assigned").filter(
         (g) => !g.key.endsWith(".delete") && !g.key.endsWith(".assign") && !g.key.endsWith(".confirm") && !g.key.endsWith(".cancel"),
       ),
+      ...all((k) => ["dispatch.dispatch.read", "dispatch.dispatch.create", "dispatch.dispatch.execute"].includes(k), "assigned"),
       ...all((k) => ["products.product.read", "dashboard.dashboard.read"].includes(k)),
     ],
   },
   {
     name: "Product Manager",
     description: "Manages the product catalogue",
-    grants: [...all(mod("products")), ...all((k) => k === "tasks.task.read", "assigned"), ...all((k) => k === "dashboard.dashboard.read")],
+    grants: [
+      ...all(mod("products")),
+      ...all((k) => ["dispatch.dispatch.read", "dispatch.dispatch.create", "dispatch.dispatch.execute"].includes(k), "own"),
+      ...all((k) => k === "tasks.task.read", "assigned"),
+      ...all((k) => k === "dashboard.dashboard.read"),
+    ],
   },
   {
     name: "Dispatch Executive",
@@ -55,7 +61,12 @@ const TEMPLATES: { name: string; description: string; isSystem?: boolean; grants
   {
     name: "Accounts Executive",
     description: "Payments received against orders",
-    grants: [...all(mod("payments")), ...all((k) => k === "tasks.task.read", "assigned"), ...all((k) => ["orders.order.read", "customers.customer.read", "reports.report.read", "dashboard.dashboard.read"].includes(k))],
+    grants: [
+      ...all(mod("payments")),
+      ...all((k) => ["dispatch.dispatch.read", "dispatch.dispatch.create", "dispatch.dispatch.execute"].includes(k), "own"),
+      ...all((k) => k === "tasks.task.read", "assigned"),
+      ...all((k) => ["orders.order.read", "customers.customer.read", "reports.report.read", "dashboard.dashboard.read"].includes(k)),
+    ],
   },
   { name: "Read-only Viewer", description: "View access only", grants: all(read) },
 ];

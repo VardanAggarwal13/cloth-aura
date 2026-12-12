@@ -8,6 +8,7 @@ import { nextCode } from "@/modules/counters/counter.model";
 import { recordAudit } from "@/modules/audit/audit.service";
 import { notifyLater, notifyRolesLater, usersWithPermission } from "@/modules/notifications/notification.service";
 import { Order } from "@/modules/orders/order.model";
+import { Customer } from "@/modules/customers/customer.model";
 import { DISPATCHABLE, canTransition, claimableQuantity, fulfillmentSummary, type OrderStatus } from "@/modules/orders/order.logic";
 import { assertAccess, scopeFilter, type AuthContext } from "@/modules/permissions/permission.service";
 import { loadScoped } from "@/modules/permissions/scoped";
@@ -15,24 +16,44 @@ import type { Scope } from "@/config/permissions";
 import { getSettings } from "@/modules/settings/settings.service";
 import { Dispatch, DISPATCH_STATUSES, type DispatchStatus } from "./dispatch.model";
 
+const courierInput = z.object({ provider: z.string().trim().max(80).optional(), trackingNumber: z.string().trim().max(80).optional(), trackingUrl: z.string().trim().url().max(300).optional() });
+
+/**
+ * Two ways to create a dispatch:
+ * - from an order: `orderId` + `items`, which claims those quantities off the order (the original flow);
+ * - direct: a party (`customerId` and/or `partyName`) + `packageCount`, with no order behind it.
+ */
 export const dispatchCreate = z.object({
-  orderId: objectId,
-  items: z.array(z.object({ orderItemId: objectId, quantity: z.number().int().min(1).max(10_000_000) })).min(1).max(200),
-  courier: z.object({ provider: z.string().trim().max(80).optional(), trackingNumber: z.string().trim().max(80).optional(), trackingUrl: z.string().trim().url().max(300).optional() }).default({}),
+  orderId: objectId.optional(),
+  items: z.array(z.object({ orderItemId: objectId, quantity: z.number().int().min(1).max(10_000_000) })).max(200).optional(),
+  customerId: objectId.optional(),
+  partyName: z.string().trim().min(2).max(160).optional(),
+  packageCount: z.number().int().min(1).max(100_000).optional(),
+  courier: courierInput.default({}),
   shippingCharge: z.number().int().min(0).default(0),
   expectedDeliveryDate: z.coerce.date().optional(),
   /** false keeps it as a draft you can edit before submitting */
   submit: z.boolean().default(true),
+}).superRefine((v, ctx) => {
+  if (v.orderId) {
+    if (!v.items?.length) ctx.addIssue({ code: "custom", path: ["items"], message: "Choose at least one item to dispatch" });
+    return;
+  }
+  if (!v.customerId && !v.partyName) ctx.addIssue({ code: "custom", path: ["partyName"], message: "Enter or select the party this goes to" });
+  if (!v.packageCount) ctx.addIssue({ code: "custom", path: ["packageCount"], message: "Enter the number of packages" });
 });
 export const dispatchPatch = z.object({
-  courier: dispatchCreate.shape.courier.unwrap(), // no default: an update without courier details leaves them alone
+  customerId: objectId.nullable(),
+  partyName: z.string().trim().min(2).max(160),
+  packageCount: z.number().int().min(1).max(100_000),
+  courier: courierInput, // no default: an update without courier details leaves them alone
   shippingCharge: z.number().int().min(0),
   expectedDeliveryDate: z.coerce.date().nullable(),
 }).partial();
 export const reasonInput = z.object({ reason: z.string().trim().min(3).max(300) });
 export const optionalReason = z.object({ reason: z.string().trim().max(300).optional() });
 export const markDispatchedInput = z.object({
-  courier: dispatchCreate.shape.courier.optional(),
+  courier: courierInput.optional(),
   shippingCharge: z.number().int().min(0).optional(),
   proofUrls: z.array(z.string().url().max(400)).max(10).optional(),
 });
@@ -41,6 +62,9 @@ export const markDeliveredInput = z.object({ proofUrls: z.array(z.string().url()
 export const dispatchListQuery = listQuery(["createdAt", "dispatchNumber", "dispatchedAt"] as const, "createdAt").extend({
   status: z.enum(DISPATCH_STATUSES).optional(),
   orderId: objectId.optional(),
+  customerId: objectId.optional(),
+  /** "order" = shipments created off an order, "direct" = entered on the Dispatches page */
+  source: z.enum(["order", "direct"]).optional(),
 });
 
 type OrderDoc = { _id: Types.ObjectId; status: OrderStatus; assignedTo?: Types.ObjectId; createdBy?: Types.ObjectId; orderNumber: string; items: { _id: Types.ObjectId; productId: Types.ObjectId; variantId?: Types.ObjectId | null; productName: string; sku?: string; quantity: number; cancelledQuantity?: number; dispatchReservedQuantity?: number; dispatchedQuantity?: number; deliveredQuantity?: number }[] };
@@ -65,15 +89,22 @@ async function syncOrderStatus(orderId: Types.ObjectId, actorId: Types.ObjectId,
 const bump = (orderId: Types.ObjectId, itemId: Types.ObjectId, field: "dispatchReservedQuantity" | "dispatchedQuantity" | "deliveredQuantity", by: number, session: ClientSession) =>
   Order.updateOne({ _id: orderId }, { $inc: { [`items.$[i].${field}`]: by } }, { session, arrayFilters: [{ "i._id": itemId }] });
 
-const LIST_FIELDS = "dispatchNumber orderId status approval courier dispatchedAt deliveredAt createdAt items";
+const LIST_FIELDS = "dispatchNumber orderId customerId partyName packageCount status approval courier shippingCharge expectedDeliveryDate dispatchedAt deliveredAt createdAt items";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- referenced only through `typeof`
 const rowProbe = () => Dispatch.find({}).select(LIST_FIELDS).lean();
 
 export async function listDispatches(ctx: AuthContext, scope: Scope, q: z.infer<typeof dispatchListQuery>) {
   const filter: Record<string, unknown> = {};
-  if (scope !== "all" && scope !== "branch") filter.orderId = { $in: await Order.find(await scopeFilter(ctx, scope)).distinct("_id") };
+  if (scope !== "all" && scope !== "branch") {
+    // Order-based dispatches follow their order's scope; direct ones have no order, so they follow who created them.
+    const orderIds = await Order.find(await scopeFilter(ctx, scope)).distinct("_id");
+    const mine = await scopeFilter(ctx, scope, { assignedField: "createdBy", ownerField: "createdBy" });
+    filter.$or = [{ orderId: { $in: orderIds } }, { orderId: null, ...mine }];
+  }
   if (q.status) filter.status = q.status;
   if (q.orderId) filter.orderId = q.orderId;
+  if (q.customerId) filter.customerId = q.customerId;
+  if (q.source) filter.orderId = q.source === "direct" ? null : { $ne: null };
   const [rows, total] = await Promise.all([
     // One round-trip: the page of dispatches plus their order number and customer (joined after the limit).
     Dispatch.aggregate<RowOf<typeof rowProbe> & { _order?: { orderNumber: string; customerSnapshot?: { name?: string; companyName?: string } } }>([
@@ -86,12 +117,28 @@ export async function listDispatches(ctx: AuthContext, scope: Scope, q: z.infer<
     ]),
     Dispatch.countDocuments(filter),
   ]);
-  return { rows: rows.map(({ _order: o, ...r }) => ({ ...r, orderNumber: o?.orderNumber, customerName: o?.customerSnapshot?.companyName || o?.customerSnapshot?.name, totalQuantity: r.items.reduce((a: number, i: { quantity: number }) => a + i.quantity, 0) })), meta: pageMeta(q, total) };
+  return {
+    rows: rows.map(({ _order: o, ...r }) => ({
+      ...r,
+      orderNumber: o?.orderNumber,
+      // A direct dispatch carries the party name on the dispatch itself; an order-based one reads it off the order.
+      customerName: o?.customerSnapshot?.companyName || o?.customerSnapshot?.name || r.partyName,
+      totalQuantity: r.items.reduce((a: number, i: { quantity: number }) => a + i.quantity, 0),
+    })),
+    meta: pageMeta(q, total),
+  };
 }
 
+type DispatchDoc = { _id: Types.ObjectId; orderId: Types.ObjectId | null; customerId?: Types.ObjectId | null; partyName?: string; packageCount?: number; status: DispatchStatus; items: { orderItemId: Types.ObjectId; productId: Types.ObjectId; variantId?: Types.ObjectId | null; quantity: number }[]; approval: { required: boolean; status: string }; createdBy: Types.ObjectId; dispatchNumber: string };
+
 async function loadDispatch(ctx: AuthContext, scope: Scope, id: string) {
-  const d = await Dispatch.findById(id).lean<{ _id: Types.ObjectId; orderId: Types.ObjectId; status: DispatchStatus; items: { orderItemId: Types.ObjectId; productId: Types.ObjectId; variantId?: Types.ObjectId | null; quantity: number }[]; approval: { required: boolean; status: string }; createdBy: Types.ObjectId; dispatchNumber: string }>();
+  const d = await Dispatch.findById(id).lean<DispatchDoc>();
   if (!d) throw notFound("Dispatch");
+  // A direct dispatch has no order to inherit access from, so its creator counts as both owner and assignee.
+  if (!d.orderId) {
+    await assertAccess(ctx, scope, { assignedTo: d.createdBy, createdBy: d.createdBy });
+    return { d, order: null };
+  }
   const order = await Order.findById(d.orderId).select("assignedTo createdBy orderNumber").lean<{ assignedTo?: Types.ObjectId; createdBy?: Types.ObjectId; orderNumber: string }>();
   if (!order) throw notFound("Order");
   await assertAccess(ctx, scope, order);
@@ -100,22 +147,60 @@ async function loadDispatch(ctx: AuthContext, scope: Scope, id: string) {
 
 export async function getDispatch(ctx: AuthContext, scope: Scope, id: string) {
   const { d, order } = await loadDispatch(ctx, scope, id);
-  return { ...(await Dispatch.findById(id).lean()), orderNumber: order.orderNumber, timeline: (d as unknown as { history?: unknown[] }).history };
+  return { ...(await Dispatch.findById(id).lean()), orderNumber: order?.orderNumber, timeline: (d as unknown as { history?: unknown[] }).history };
+}
+
+/** Status a new dispatch starts in: a draft stays editable, anything else follows the approval setting. */
+function startStatus(submit: boolean, needsApproval: boolean): DispatchStatus {
+  return !submit ? "draft" : needsApproval ? "pending_approval" : "approved";
+}
+
+function notifyApprovers(ctx: AuthContext, dispatchNumber: string, dispatchId: unknown) {
+  notifyLater(() => usersWithPermission("dispatch.dispatch.approve"), { title: "Dispatch awaiting approval", message: `${dispatchNumber} needs your approval`, type: "dispatch.pending_approval", entityType: "Dispatch", entityId: dispatchId as string }, ctx.employeeId);
+}
+
+/**
+ * A dispatch entered straight on the Dispatches page: a party and a number of packages, nothing claimed off an order.
+ * It moves through the same approve / pack / dispatch / deliver steps as an order-based one.
+ */
+async function createDirectDispatch(ctx: AuthContext, input: z.infer<typeof dispatchCreate>) {
+  let partyName = input.partyName;
+  let customerId: Types.ObjectId | null = null;
+  if (input.customerId) {
+    const customer = await Customer.findById(input.customerId).select("name companyName").lean<{ _id: Types.ObjectId; name: string; companyName?: string }>();
+    if (!customer) throw notFound("Customer");
+    customerId = customer._id;
+    partyName ||= customer.companyName || customer.name;
+  }
+  const needsApproval = (await getSettings()).dispatchApprovalRequired;
+  const status = startStatus(input.submit, needsApproval);
+  const dispatchNumber = await nextCode("dispatch", "DSP");
+  const d = await Dispatch.create({
+    dispatchNumber, orderId: null, customerId, partyName, packageCount: input.packageCount, items: [],
+    courier: input.courier, shippingCharge: input.shippingCharge, expectedDeliveryDate: input.expectedDeliveryDate,
+    approval: { required: needsApproval, status: needsApproval ? "pending" : "not_required" }, status, createdBy: ctx.employeeId,
+    history: [history(status, ctx.employeeId, "Entered on the dispatches page")],
+  });
+  await recordAudit({ actorId: ctx.employeeId, action: "dispatch.create", module: "dispatch", entityType: "Dispatch", entityId: d._id, after: { dispatchNumber, partyName, packageCount: input.packageCount, status, direct: true } });
+  if (status === "pending_approval") notifyApprovers(ctx, dispatchNumber, d._id);
+  return d.toObject();
 }
 
 export async function createDispatch(ctx: AuthContext, scope: Scope, input: z.infer<typeof dispatchCreate>) {
-  await loadScoped(Order, input.orderId, scope, ctx, "Order");
+  if (!input.orderId) return createDirectDispatch(ctx, input);
+  const orderId = input.orderId;
+  await loadScoped(Order, orderId, scope, ctx, "Order");
   const settings = await getSettings();
   const dispatchNumber = await nextCode("dispatch", "DSP");
 
   const dispatch = await withTransaction(async (session) => {
-    const order = await Order.findById(input.orderId).session(session).lean<OrderDoc>();
+    const order = await Order.findById(orderId).session(session).lean<OrderDoc>();
     if (!order) throw notFound("Order");
     if (!DISPATCHABLE.includes(order.status)) throw businessRule(`Dispatches cannot be created for an order that is "${order.status}"`);
 
     // Merge repeated lines, then check each against what is still claimable.
     const wanted = new Map<string, number>();
-    for (const i of input.items) wanted.set(i.orderItemId, (wanted.get(i.orderItemId) ?? 0) + i.quantity);
+    for (const i of input.items ?? []) wanted.set(i.orderItemId, (wanted.get(i.orderItemId) ?? 0) + i.quantity);
     const lines = [];
     for (const [itemId, qty] of wanted) {
       const item = order.items.find((x) => String(x._id) === itemId);
@@ -128,7 +213,7 @@ export async function createDispatch(ctx: AuthContext, scope: Scope, input: z.in
     if (order.status === "confirmed") await Order.updateOne({ _id: order._id }, { status: "processing", $push: { statusHistory: { status: "processing", at: new Date(), by: ctx.employeeId } } }, { session });
 
     const needsApproval = settings.dispatchApprovalRequired;
-    const status: DispatchStatus = !input.submit ? "draft" : needsApproval ? "pending_approval" : "approved";
+    const status = startStatus(input.submit, needsApproval);
     const [d] = await Dispatch.create([{
       dispatchNumber, orderId: order._id, items: lines, courier: input.courier, shippingCharge: input.shippingCharge, expectedDeliveryDate: input.expectedDeliveryDate,
       approval: { required: needsApproval, status: needsApproval ? "pending" : "not_required" }, status, createdBy: ctx.employeeId, history: [history(status, ctx.employeeId)],
@@ -137,21 +222,50 @@ export async function createDispatch(ctx: AuthContext, scope: Scope, input: z.in
     return d.toObject();
   });
 
-  if (dispatch.status === "pending_approval") {
-    const approvers = () => usersWithPermission("dispatch.dispatch.approve");
-    notifyLater(approvers, { title: "Dispatch awaiting approval", message: `${dispatchNumber} needs your approval`, type: "dispatch.pending_approval", entityType: "Dispatch", entityId: dispatch._id }, ctx.employeeId);
-  }
+  if (dispatch.status === "pending_approval") notifyApprovers(ctx, dispatchNumber, dispatch._id);
   return dispatch;
 }
 
 export async function updateDispatch(ctx: AuthContext, scope: Scope, id: string, patch: z.infer<typeof dispatchPatch>) {
   const { d } = await loadDispatch(ctx, scope, id);
-  if (!["draft", "pending_approval", "approved"].includes(d.status)) throw new AppError("INVALID_STATUS_TRANSITION", "A dispatch that is packed or sent can't be edited");
+  if (["delivered", "failed", "cancelled"].includes(d.status)) throw new AppError("INVALID_STATUS_TRANSITION", "A closed dispatch can't be edited");
   const set: Record<string, unknown> = {};
+  if (!d.orderId) {
+    if (patch.customerId) {
+      const customer = await Customer.findById(patch.customerId).select("name companyName").lean<{ _id: Types.ObjectId; name: string; companyName?: string }>();
+      if (!customer) throw notFound("Customer");
+      set.customerId = customer._id;
+      set.partyName = patch.partyName || customer.companyName || customer.name;
+    } else if (patch.partyName !== undefined) {
+      set.customerId = null;
+      set.partyName = patch.partyName;
+    } else if (patch.customerId === null) {
+      set.customerId = null;
+    }
+    if (patch.packageCount !== undefined) set.packageCount = patch.packageCount;
+  }
   if (patch.courier) set.courier = patch.courier;
   if (patch.shippingCharge !== undefined) set.shippingCharge = patch.shippingCharge;
   if (patch.expectedDeliveryDate !== undefined) set.expectedDeliveryDate = patch.expectedDeliveryDate;
-  return Dispatch.findOneAndUpdate({ _id: id, status: d.status }, { $set: set }, { returnDocument: "after" }).lean();
+  if (!Object.keys(set).length) return Dispatch.findById(id).lean();
+  const res = await Dispatch.findOneAndUpdate({ _id: id, status: d.status }, { $set: set }, { returnDocument: "after" }).lean();
+  if (!res) throw new AppError("TRANSACTION_CONFLICT", "The dispatch changed while you were editing it. Reload and try again.");
+  await recordAudit({ actorId: ctx.employeeId, action: "dispatch.update", module: "dispatch", entityType: "Dispatch", entityId: id, before: { partyName: d.partyName, packageCount: d.packageCount }, after: set });
+  return res;
+}
+
+export async function deleteDispatch(ctx: AuthContext, scope: Scope, id: string) {
+  const { d } = await loadDispatch(ctx, scope, id);
+  if (d.orderId && ["dispatched", "delivered"].includes(d.status)) {
+    throw businessRule("An order dispatch that has already been sent or delivered cannot be deleted. Record delivery failure instead.");
+  }
+  await withTransaction(async (session) => {
+    const r = await Dispatch.deleteOne({ _id: id, status: d.status }, { session });
+    if (!r.deletedCount) throw new AppError("TRANSACTION_CONFLICT", "The dispatch changed while you were deleting it. Reload and try again.");
+    if (d.orderId && ["draft", "pending_approval", "approved", "packed"].includes(d.status)) await releaseClaim(d, session);
+    await recordAudit({ actorId: ctx.employeeId, action: "dispatch.delete", module: "dispatch", entityType: "Dispatch", entityId: id, before: { dispatchNumber: d.dispatchNumber, status: d.status, orderId: d.orderId, partyName: d.partyName, packageCount: d.packageCount } }, session);
+  });
+  return { _id: id };
 }
 
 /** Guarded status change: succeeds only if the dispatch is still in `from`. This is what makes execution idempotent. */
@@ -167,7 +281,7 @@ export async function submitForApproval(ctx: AuthContext, scope: Scope, id: stri
   if (d.status !== "draft") throw new AppError("INVALID_STATUS_TRANSITION", "Only a draft dispatch can be submitted");
   const needs = (await getSettings()).dispatchApprovalRequired;
   const res = await move(id, ["draft"], { status: needs ? "pending_approval" : "approved", "approval.required": needs, "approval.status": needs ? "pending" : "not_required" }, ctx.employeeId, "submitted");
-  if (needs) notifyLater(() => usersWithPermission("dispatch.dispatch.approve"), { title: "Dispatch awaiting approval", message: `${d.dispatchNumber} needs your approval`, type: "dispatch.pending_approval", entityType: "Dispatch", entityId: id }, ctx.employeeId);
+  if (needs) notifyApprovers(ctx, d.dispatchNumber, id);
   return res;
 }
 
@@ -179,7 +293,9 @@ export async function approveDispatch(ctx: AuthContext, scope: Scope, id: string
   return res;
 }
 
-async function releaseClaim(d: { orderId: Types.ObjectId; items: { orderItemId: Types.ObjectId; quantity: number }[] }, session: ClientSession) {
+/** Gives the claimed quantities back to the order. A direct dispatch claimed nothing, so there is nothing to release. */
+async function releaseClaim(d: { orderId: Types.ObjectId | null; items: { orderItemId: Types.ObjectId; quantity: number }[] }, session: ClientSession) {
+  if (!d.orderId) return;
   for (const i of d.items) await bump(d.orderId, i.orderItemId, "dispatchReservedQuantity", -i.quantity, session);
 }
 
@@ -225,8 +341,10 @@ export async function markDispatched(ctx: AuthContext, scope: Scope, id: string,
     if (input.shippingCharge !== undefined) set.shippingCharge = input.shippingCharge;
     if (input.proofUrls) set.proofUrls = input.proofUrls;
     const res = await move(id, ["packed"], set, ctx.employeeId, undefined, session);
-    for (const i of d.items) await bump(d.orderId, i.orderItemId, "dispatchedQuantity", i.quantity, session);
-    await syncOrderStatus(d.orderId, ctx.employeeId, session);
+    if (d.orderId) {
+      for (const i of d.items) await bump(d.orderId, i.orderItemId, "dispatchedQuantity", i.quantity, session);
+      await syncOrderStatus(d.orderId, ctx.employeeId, session);
+    }
     await recordAudit({ actorId: ctx.employeeId, action: "dispatch.dispatched", module: "dispatch", entityType: "Dispatch", entityId: id, after: { dispatchNumber: d.dispatchNumber } }, session);
     return res;
   }).then(async (res) => { await tell(ctx, d, "Shipment dispatched", `${d.dispatchNumber} has been sent`, "dispatch.dispatched"); return res; });
@@ -236,8 +354,10 @@ export async function markDelivered(ctx: AuthContext, scope: Scope, id: string, 
   const { d } = await loadDispatch(ctx, scope, id);
   return withTransaction(async (session) => {
     const res = await move(id, ["dispatched"], { status: "delivered", deliveredAt: new Date(), ...(input.proofUrls ? { proofUrls: input.proofUrls } : {}) }, ctx.employeeId, input.note, session);
-    for (const i of d.items) await bump(d.orderId, i.orderItemId, "deliveredQuantity", i.quantity, session);
-    await syncOrderStatus(d.orderId, ctx.employeeId, session);
+    if (d.orderId) {
+      for (const i of d.items) await bump(d.orderId, i.orderItemId, "deliveredQuantity", i.quantity, session);
+      await syncOrderStatus(d.orderId, ctx.employeeId, session);
+    }
     await recordAudit({ actorId: ctx.employeeId, action: "dispatch.delivered", module: "dispatch", entityType: "Dispatch", entityId: id }, session);
     return res;
   }).then(async (res) => { await tell(ctx, d, "Shipment delivered", `${d.dispatchNumber} was delivered to the customer`, "dispatch.delivered"); return res; });
@@ -248,11 +368,13 @@ export async function markFailed(ctx: AuthContext, scope: Scope, id: string, rea
   const { d } = await loadDispatch(ctx, scope, id);
   return withTransaction(async (session) => {
     const res = await move(id, ["dispatched"], { status: "failed", failureReason: reason }, ctx.employeeId, reason, session);
-    for (const i of d.items) {
-      await bump(d.orderId, i.orderItemId, "dispatchedQuantity", -i.quantity, session);
-      await bump(d.orderId, i.orderItemId, "dispatchReservedQuantity", -i.quantity, session);
+    if (d.orderId) {
+      for (const i of d.items) {
+        await bump(d.orderId, i.orderItemId, "dispatchedQuantity", -i.quantity, session);
+        await bump(d.orderId, i.orderItemId, "dispatchReservedQuantity", -i.quantity, session);
+      }
+      await syncOrderStatus(d.orderId, ctx.employeeId, session);
     }
-    await syncOrderStatus(d.orderId, ctx.employeeId, session);
     await recordAudit({ actorId: ctx.employeeId, action: "dispatch.failed", module: "dispatch", entityType: "Dispatch", entityId: id, reason }, session);
     return res;
   }).then(async (res) => { await tell(ctx, d, "Delivery failed", `${d.dispatchNumber} could not be delivered: ${reason}`, "dispatch.failed"); return res; });
