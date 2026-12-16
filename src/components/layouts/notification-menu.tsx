@@ -82,7 +82,7 @@ export function NotificationMenu() {
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center justify-between">
             <span>Notifications</span>
-            {count > 0 && <button type="button" onClick={readAll} className="flex items-center gap-1 text-xs font-normal text-muted-foreground hover:text-foreground"><CheckCheck className="size-3" /> Mark all read</button>}
+            {!!items?.length && <button type="button" onClick={readAll} disabled={count === 0} className="-mr-1 flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-normal text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:py-2"><CheckCheck className="size-3.5" /> Mark all read</button>}
           </DropdownMenuLabel>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />

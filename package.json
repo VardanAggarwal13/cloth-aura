@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "db:indexes": "tsx scripts/sync-indexes.mts",
     "reminders:backfill": "tsx scripts/reminders-backfill.mts",
-    "reminders:secrets": "tsx scripts/generate-reminder-secrets.mts"
+    "reminders:secrets": "tsx scripts/generate-reminder-secrets.mts",
+    "reminders:test-push": "tsx scripts/send-test-push.mts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

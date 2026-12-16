@@ -13,7 +13,9 @@ import { BrandLogo } from "@/components/common/brand-logo";
 import { useCan, useMe } from "@/components/common/session-provider";
 import { GlobalSearch } from "@/components/layouts/global-search";
 import { NotificationMenu } from "@/components/layouts/notification-menu";
+import { PushPrompt } from "@/components/layouts/push-prompt";
 import { NAV_EXTRA, NAV_ITEMS, type NavItem } from "@/config/navigation";
+import { forgetPushOnThisBrowser } from "@/hooks/use-push";
 import { useUnreadCount } from "@/hooks/use-unread-count";
 import { authClient } from "@/lib/auth/auth-client";
 import { cn } from "@/lib/utils";
@@ -100,6 +102,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   async function logout() {
     if (signingOut) return;
     setSigningOut(true); // the overlay below appears immediately; the sign-out request runs behind it
+    await forgetPushOnThisBrowser(); // while still signed in: this computer stops showing this person's reminders
     const { error } = await authClient.signOut().catch(() => ({ error: { message: "network" } }));
     if (error) {
       setSigningOut(false);
@@ -137,6 +140,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="flex min-w-0 flex-1 justify-center md:justify-start md:pl-2"><GlobalSearch /></div>
           <div className="flex items-center gap-2">
             <NotificationMenu />
+            <PushPrompt />
             <span aria-hidden className="mx-1 hidden h-8 w-px bg-border sm:block" />
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button variant="ghost" className="h-12 gap-2.5 rounded-full px-1.5 sm:pr-3" aria-label="Account menu" />}>
