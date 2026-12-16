@@ -113,8 +113,8 @@ export async function getProduct(id: string) {
 }
 
 export async function createProduct(ctx: AuthContext, input: z.infer<typeof productCreate>) {
-  if (!(await ProductCategory.exists({ _id: input.categoryId, isActive: true }))) throw new AppError("VALIDATION_ERROR", "Category not found", [{ field: "categoryId", message: "Category not found" }]);
-  const productCode = await nextCode("product", "PRD");
+  const [category, productCode] = await Promise.all([ProductCategory.exists({ _id: input.categoryId, isActive: true }), nextCode("product", "PRD")]);
+  if (!category) throw new AppError("VALIDATION_ERROR", "Category not found", [{ field: "categoryId", message: "Category not found" }]);
   const product = await Product.create({ ...input, productCode, createdBy: ctx.employeeId });
   await recordAudit({ actorId: ctx.employeeId, action: "product.create", module: "products", entityType: "Product", entityId: product._id, after: { productCode, name: input.name, basePrice: input.basePrice } });
   return product.toObject();

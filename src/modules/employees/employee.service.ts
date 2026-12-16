@@ -63,20 +63,23 @@ export async function listEmployees(q: z.infer<typeof employeeListQuery>) {
 }
 
 export async function createEmployee(ctx: AuthContext, input: z.infer<typeof employeeCreate>) {
-  if (await Employee.exists({ email: input.email })) throw new AppError("DUPLICATE_RESOURCE", "An employee with this email already exists");
-  if (input.roleIds.length) {
-    const n = await Role.countDocuments({ _id: { $in: input.roleIds }, isActive: true });
-    if (n !== new Set(input.roleIds).size) throw new AppError("VALIDATION_ERROR", "One or more roles do not exist or are inactive");
-  }
+  const [taken, roleCount, authCtx] = await Promise.all([
+    Employee.exists({ email: input.email }),
+    input.roleIds.length ? Role.countDocuments({ _id: { $in: input.roleIds }, isActive: true }) : Promise.resolve(0),
+    auth.$context,
+  ]);
+  if (taken) throw new AppError("DUPLICATE_RESOURCE", "An employee with this email already exists");
+  if (input.roleIds.length && roleCount !== new Set(input.roleIds).size) throw new AppError("VALIDATION_ERROR", "One or more roles do not exist or are inactive");
+  const passwordHash = authCtx.password.hash(input.password); // hashing is CPU work: do it while the user record is being written
+  passwordHash.catch(() => undefined);
 
-  const authCtx = await auth.$context;
   const user = await authCtx.internalAdapter.createUser({ email: input.email, name: input.name, emailVerified: true }, { method: "admin" });
   try {
     await authCtx.internalAdapter.linkAccount({
       userId: user.id,
       providerId: "credential",
       accountId: user.id,
-      password: await authCtx.password.hash(input.password),
+      password: await passwordHash,
     });
     const employee = await Employee.create({
       _id: new Types.ObjectId(user.id),

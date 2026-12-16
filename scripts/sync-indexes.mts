@@ -31,6 +31,7 @@ await Promise.all([
   import("../src/modules/tasks/task.service"),
   import("../src/modules/attendance/attendance.service"),
   import("../src/modules/payments/webhook-event.model"),
+  import("../src/modules/push/push.model"),
 ]);
 
 await connectDb();

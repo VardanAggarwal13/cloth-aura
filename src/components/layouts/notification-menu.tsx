@@ -2,12 +2,13 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Bell, CheckCheck, X } from "lucide-react";
+import { Bell, BellRing, CheckCheck, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { entityHref } from "@/config/navigation";
 import { api } from "@/lib/api/client";
+import { usePush } from "@/hooks/use-push";
 import { useUnreadCount } from "@/hooks/use-unread-count";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,13 @@ export function NotificationMenu() {
   const [items, setItems] = useState<Notice[] | null>(null);
 
   const { count, setCount, refresh: refreshCount } = useUnreadCount();
+  const push = usePush();
+
+  async function togglePush() {
+    const problem = push.state === "on" ? await push.disable() : await push.enable();
+    if (problem) toast.error(problem);
+    else toast.success(push.state === "on" ? "Reminders are off on this computer" : "Reminders are on. You will get a pop-up before a follow-up, payment or dispatch is due.");
+  }
 
   const load = () => api<Notice[]>("GET", "/notifications?limit=10").then((r) => setItems(r.data)).catch(() => setItems([]));
 
@@ -93,6 +101,22 @@ export function NotificationMenu() {
             </DropdownMenuItem>
           ))}
         </div>
+        {push.state !== "unsupported" && push.state !== "checking" && (
+          <>
+            <DropdownMenuSeparator />
+            <div className="px-2 py-1.5">
+              {push.state === "blocked" ? (
+                <p className="flex items-start gap-2 text-xs text-muted-foreground"><BellRing className="mt-0.5 size-3.5 shrink-0" /> Pop-up reminders are blocked in this browser. Allow notifications for this site in the browser settings to get them.</p>
+              ) : (
+                <button type="button" disabled={push.busy} onClick={togglePush} className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs font-medium hover:bg-muted disabled:opacity-60">
+                  <BellRing className="size-3.5 shrink-0" />
+                  <span className="flex-1">{push.state === "on" ? "Pop-up reminders are on for this computer" : "Turn on pop-up reminders on this computer"}</span>
+                  <span className="text-muted-foreground">{push.busy ? "…" : push.state === "on" ? "Turn off" : "Turn on"}</span>
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

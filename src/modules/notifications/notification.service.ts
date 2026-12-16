@@ -36,14 +36,14 @@ export interface NotifyInput {
 }
 
 /** Best-effort, called AFTER the business transaction commits. Never throws into the caller. */
-export async function notify(userIds: (Types.ObjectId | string | undefined | null)[], input: NotifyInput, excludeUserId?: Types.ObjectId | string) {
+export async function notify(userIds: (Types.ObjectId | string | undefined | null)[], input: NotifyInput, excludeUserId?: Types.ObjectId | string): Promise<string[]> {
   try {
     const all = [...new Set(userIds.filter(Boolean).map(String))];
     const actor = excludeUserId ? String(excludeUserId) : "";
     // The person who did it is not told about their own action, unless nobody else is involved (a one-person team still sees its activity).
     const others = all.filter((id) => id !== actor);
     let ids = others.length ? others : all;
-    if (!ids.length) return;
+    if (!ids.length) return [];
     // Roles can switch a kind of notification off in Settings.
     const category = categoryOfType(input.type);
     const off = category ? (await getSettings()).notificationOff[category] ?? [] : [];
@@ -52,11 +52,13 @@ export async function notify(userIds: (Types.ObjectId | string | undefined | nul
       const roles = new Map<string, string[]>();
       for (const l of links) roles.set(String(l.userId), [...(roles.get(String(l.userId)) ?? []), String(l.roleId)]);
       ids = ids.filter((id) => { const r = roles.get(id) ?? []; return !r.length || r.some((x) => !off.includes(x)); });
-      if (!ids.length) return;
+      if (!ids.length) return [];
     }
     await Notification.insertMany(ids.map((userId) => ({ ...input, userId })));
+    return ids;
   } catch (e) {
     console.error("[notify] failed", e);
+    return [];
   }
 }
 

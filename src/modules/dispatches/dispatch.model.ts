@@ -34,6 +34,8 @@ const dispatchSchema = new Schema(
     courier: { provider: String, trackingNumber: String, trackingUrl: String },
     shippingCharge: { type: Number, default: 0 },
     expectedDeliveryDate: Date,
+    /** When the "deliver-by day has arrived" reminder went out. Cleared when the deliver-by date changes. */
+    reminderSentAt: Date,
     proofUrls: [String],
     status: { type: String, enum: DISPATCH_STATUSES, default: "draft" },
     failureReason: String,
@@ -49,6 +51,7 @@ dispatchSchema.index({ orderId: 1, status: 1 });
 dispatchSchema.index({ customerId: 1, createdAt: -1 }, { partialFilterExpression: { customerId: { $type: "objectId" } } });
 dispatchSchema.index({ createdBy: 1, createdAt: -1 }); // direct dispatches are scoped by who created them
 dispatchSchema.index({ status: 1, createdAt: -1 });
+dispatchSchema.index({ expectedDeliveryDate: 1 }, { partialFilterExpression: { expectedDeliveryDate: { $type: "date" } } });
 dispatchSchema.index({ "courier.trackingNumber": 1 }, { partialFilterExpression: { "courier.trackingNumber": { $type: "string" } } });
 
 export const Dispatch = mongoose.models.Dispatch || mongoose.model("Dispatch", dispatchSchema);

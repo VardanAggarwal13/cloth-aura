@@ -28,6 +28,8 @@ const nextConfig: NextConfig = {
     return [
       { source: "/:path*", headers: securityHeaders },
       // API responses carry per-user, permission-scoped data: never let a browser, proxy or CDN cache them
+      // The service worker file must always be re-checked, or a fixed version would not reach browsers
+      { source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-cache, max-age=0" }] },
       { source: "/api/:path*", headers: [{ key: "Cache-Control", value: "private, no-store, max-age=0" }] },
     ];
   },

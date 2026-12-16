@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { z } from "zod";
 import { Types } from "mongoose";
 import { AppError, forbidden, notFound } from "@/lib/errors/app-error";
@@ -95,27 +96,32 @@ async function assertCanAssign(ctx: AuthContext, assignee: string | undefined) {
 export async function createEnquiry(ctx: AuthContext, input: z.infer<typeof enquiryCreate>) {
   const custScope = await scopeFor(ctx, "customers.customer.read");
   if (!custScope) throw forbidden();
-  const customer = await Customer.findById(input.customerId).select("customerType status assignedTo createdBy").lean();
+  // Independent lookups run together: each one is a database round trip, and they used to run one after another.
+  const [customer, assignedTo] = await Promise.all([
+    Customer.findById(input.customerId).select("customerType status assignedTo createdBy").lean(),
+    assertCanAssign(ctx, input.assignedTo),
+  ]);
   if (!customer) throw notFound("Customer");
   await assertAccess(ctx, custScope, customer);
   if (customer.status === "blocked") throw new AppError("BUSINESS_RULE_VIOLATION", "This customer is blocked");
   if (input.enquiryType && input.enquiryType !== customer.customerType)
     throw new AppError("VALIDATION_ERROR", `Enquiry type must match the customer type (${customer.customerType})`, [{ field: "enquiryType", message: "Does not match customer" }]);
 
-  const assignedTo = await assertCanAssign(ctx, input.assignedTo);
   const enquiryNumber = await nextCode("enquiry", "ENQ");
-  const enquiry = await withTransaction(async (session) => {
-    const [e] = await Enquiry.create(
-      [{ ...input, sourceDetail: input.source === "other" ? input.sourceDetail || undefined : undefined, enquiryType: customer.customerType, enquiryNumber, assignedTo, createdBy: ctx.employeeId, status: "new" }],
-      { session },
-    );
-    if (input.nextFollowUpAt) {
-      await FollowUp.create([{ customerId: input.customerId, enquiryId: e._id, assignedTo, createdBy: ctx.employeeId, scheduledAt: input.nextFollowUpAt }], { session });
-    }
-    await Customer.updateOne({ _id: input.customerId }, { lastInteractionAt: new Date() }, { session });
-    await recordAudit({ actorId: ctx.employeeId, action: "enquiry.create", module: "enquiries", entityType: "Enquiry", entityId: e._id, after: { enquiryNumber, customerId: input.customerId, assignedTo } }, session);
-    return e.toObject();
-  });
+  const doc = { ...input, sourceDetail: input.source === "other" ? input.sourceDetail || undefined : undefined, enquiryType: customer.customerType, enquiryNumber, assignedTo, createdBy: ctx.employeeId, status: "new" };
+  // The enquiry and its first follow-up must appear together, so that case keeps a transaction. A plain enquiry is a single insert.
+  const enquiry = input.nextFollowUpAt
+    ? await withTransaction(async (session) => {
+        const [e] = await Enquiry.create([doc], { session });
+        await FollowUp.create([{ customerId: input.customerId, enquiryId: e._id, assignedTo, createdBy: ctx.employeeId, scheduledAt: input.nextFollowUpAt }], { session });
+        return e.toObject();
+      })
+    : (await Enquiry.create(doc)).toObject();
+  // Bookkeeping that nobody waits for: runs after the response has gone out.
+  after(() => Promise.all([
+    Customer.updateOne({ _id: input.customerId }, { lastInteractionAt: new Date() }),
+    recordAudit({ actorId: ctx.employeeId, action: "enquiry.create", module: "enquiries", entityType: "Enquiry", entityId: enquiry._id, after: { enquiryNumber, customerId: input.customerId, assignedTo } }),
+  ]).catch((e) => console.error("[enquiry.create]", e)));
   notifyLater([assignedTo], { title: "New enquiry assigned", message: `${enquiryNumber} was assigned to you`, type: "enquiry.assigned", entityType: "Enquiry", entityId: enquiry._id }, ctx.employeeId);
   return enquiry;
 }

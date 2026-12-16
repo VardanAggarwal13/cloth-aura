@@ -124,7 +124,7 @@ async function recordPartyPayment(ctx: AuthContext, scope: Scope, input: z.infer
 
 export async function recordPayment(ctx: AuthContext, scope: Scope, input: z.infer<typeof paymentCreate>) {
   if (!input.orderId) return recordPartyPayment(ctx, scope, input);
-  const pre = await loadScoped<{ customerId: Types.ObjectId; status: string }>(Order, input.orderId, scope, ctx, "Order");
+  const pre = await loadScoped<{ customerId: Types.ObjectId; status: string; assignedTo?: Types.ObjectId; createdBy?: Types.ObjectId; orderNumber: string }>(Order, input.orderId, scope, ctx, "Order");
   if (NOT_PAYABLE.includes(pre.status)) throw businessRule(pre.status === "cancelled" ? "This order is cancelled" : "Payments can be recorded once the order is confirmed");
   const paymentNumber = await nextCode("payment", "PAY");
 
@@ -141,8 +141,8 @@ export async function recordPayment(ctx: AuthContext, scope: Scope, input: z.inf
       await recordAudit({ actorId: ctx.employeeId, action: "payment.create", module: "payments", entityType: "Payment", entityId: p._id, after: { paymentNumber, amount: input.amount, method: input.paymentMethod, orderId: input.orderId } }, session);
       return p.toObject();
     });
-    const order = await Order.findById(input.orderId).select("assignedTo createdBy orderNumber").lean<{ assignedTo?: Types.ObjectId; createdBy?: Types.ObjectId; orderNumber: string }>();
-    notifyLater([order?.assignedTo, order?.createdBy], { title: "Payment received", message: `₹${(input.amount / 100).toFixed(2)} received for ${order?.orderNumber}`, type: "payment.received", entityType: "Payment", entityId: payment._id }, ctx.employeeId);
+    // The order was already loaded above: no second read just to name it in the notification.
+    notifyLater([pre.assignedTo, pre.createdBy], { title: "Payment received", message: `₹${(input.amount / 100).toFixed(2)} received for ${pre.orderNumber}`, type: "payment.received", entityType: "Payment", entityId: payment._id }, ctx.employeeId);
     return payment;
   } catch (e) {
     if ((e as { code?: number })?.code === 11000) throw new AppError("PAYMENT_ALREADY_PROCESSED", "A payment with this transaction reference was already recorded for this order");

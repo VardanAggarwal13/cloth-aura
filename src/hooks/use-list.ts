@@ -50,14 +50,16 @@ export function useList<T>(path: string, { initialSort = "createdAt", limit: def
   const [filters, setFilters] = useState<Filters>(fromUrl.filters);
   const [sort, setSort] = useState<{ sortBy: string; sortOrder: "asc" | "desc" }>(fromUrl.sort);
   const [nonce, setNonce] = useState(0);
-  const [result, setResult] = useState<{ key: string; rows: T[]; total: number; totalPages: number; meta?: Record<string, unknown>; error: string | null } | null>(() =>
+  const [result, setResult] = useState<{ key: string; view: string; rows: T[]; total: number; totalPages: number; meta?: Record<string, unknown>; error: string | null } | null>(() =>
     // The server preloaded the DEFAULT first page; it is only valid when the URL asks for that same view.
     initial && fromUrl.limit === defaultLimit && JSON.stringify([fromUrl.page, fromUrl.search, fromUrl.sort, fromUrl.filters]) === JSON.stringify([1, "", { sortBy: initialSort, sortOrder: "desc" }, initialFilters])
-      ? { key: JSON.stringify([path, 1, defaultLimit, "", { sortBy: initialSort, sortOrder: "desc" }, initialFilters, 0]), rows: initial.rows, total: initial.total, totalPages: initial.totalPages, meta: initial.meta, error: null }
+      ? { key: JSON.stringify([path, 1, defaultLimit, "", { sortBy: initialSort, sortOrder: "desc" }, initialFilters, 0]), view: JSON.stringify([path, 1, defaultLimit, "", { sortBy: initialSort, sortOrder: "desc" }, initialFilters]), rows: initial.rows, total: initial.total, totalPages: initial.totalPages, meta: initial.meta, error: null }
       : null,
   );
   const abort = useRef<AbortController | null>(null);
   // Identifies the request the current parameters describe; `loading` = its result hasn't arrived yet.
+  // `view` is the same without the refresh counter: after a create/edit the old rows stay on screen while fresh ones load.
+  const view = JSON.stringify([path, page, limit, search, sort, filters]);
   const key = JSON.stringify([path, page, limit, search, sort, filters, nonce]);
 
   useEffect(() => {
@@ -110,17 +112,17 @@ export function useList<T>(path: string, { initialSort = "createdAt", limit: def
     api<T[]>("GET", `${path}${buildQuery({ page, limit, search, ...sort, ...filters })}`, undefined, { signal: ctrl.signal })
       .then((r: ApiResult<T[]>) => {
         const p = r.meta?.pagination;
-        setResult({ key, rows: r.data, total: p?.total ?? r.data.length, totalPages: p?.totalPages ?? 1, meta: r.meta as Record<string, unknown> | undefined, error: null });
+        setResult({ key, view, rows: r.data, total: p?.total ?? r.data.length, totalPages: p?.totalPages ?? 1, meta: r.meta as Record<string, unknown> | undefined, error: null });
       })
       .catch((e) => {
         if (e?.name === "AbortError") return;
-        setResult((prev) => ({ key, rows: prev?.rows ?? [], total: prev?.total ?? 0, totalPages: prev?.totalPages ?? 1, meta: prev?.meta, error: e?.message ?? "Failed to load" }));
+        setResult((prev) => ({ key, view, rows: prev?.rows ?? [], total: prev?.total ?? 0, totalPages: prev?.totalPages ?? 1, meta: prev?.meta, error: e?.message ?? "Failed to load" }));
       });
     return () => ctrl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` encodes every dependency below
   }, [key]);
 
-  const state = { rows: result?.rows ?? EMPTY, total: result?.total ?? 0, totalPages: result?.totalPages ?? 1, meta: result?.meta, error: result?.key === key ? result.error : null, loading: result?.key !== key };
+  const state = { rows: result?.rows ?? EMPTY, total: result?.total ?? 0, totalPages: result?.totalPages ?? 1, meta: result?.meta, error: result?.key === key ? result.error : null, loading: result?.view !== view, refreshing: result?.view === view && result.key !== key };
 
   return {
     ...state,

@@ -189,6 +189,7 @@ export async function updateFollowUp(ctx: AuthContext, scope: Scope, id: string,
   if (patch.scheduledAt) f.scheduledAt = patch.scheduledAt;
   if (patch.notes !== undefined) f.notes = patch.notes;
   if (patch.dateOnly !== undefined) f.dateOnly = patch.dateOnly;
+  if (f.isModified("scheduledAt") || f.isModified("dateOnly")) f.reminderSentAt = undefined; // a new time is reminded again
   const paymentOnly = patch.promisedAmount !== undefined || patch.expectedDate !== undefined || patch.expectedMethod !== undefined || patch.orderId !== undefined;
   if (paymentOnly) {
     if (f.purpose !== "payment") throw new AppError("BUSINESS_RULE_VIOLATION", "Only payment promises have an amount, an expected date, a method or an order");

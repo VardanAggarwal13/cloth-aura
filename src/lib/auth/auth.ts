@@ -21,8 +21,10 @@ export const auth = betterAuth({
     revokeSessionsOnPasswordReset: true,
   },
   session: {
-    expiresIn: 60 * 60 * 24 * 7,
-    updateAge: 60 * 60 * 24,
+    // A hard 30-day login. updateAge equals expiresIn so activity never pushes the expiry forward (the default would
+    // renew it daily and an active user would stay signed in forever): after 30 days everyone signs in again.
+    expiresIn: 60 * 60 * 24 * 30,
+    updateAge: 60 * 60 * 24 * 30,
     // Signed cookie copy of the session: skips the session DB lookups on most requests. Deactivated employees are
     // still blocked instantly (the employee status is checked on every request); a revoked session can linger <= 60s.
     cookieCache: { enabled: true, maxAge: 60 },

@@ -129,7 +129,7 @@ export async function listDispatches(ctx: AuthContext, scope: Scope, q: z.infer<
   };
 }
 
-type DispatchDoc = { _id: Types.ObjectId; orderId: Types.ObjectId | null; customerId?: Types.ObjectId | null; partyName?: string; packageCount?: number; status: DispatchStatus; items: { orderItemId: Types.ObjectId; productId: Types.ObjectId; variantId?: Types.ObjectId | null; quantity: number }[]; approval: { required: boolean; status: string }; createdBy: Types.ObjectId; dispatchNumber: string };
+type DispatchDoc = { _id: Types.ObjectId; orderId: Types.ObjectId | null; customerId?: Types.ObjectId | null; partyName?: string; packageCount?: number; expectedDeliveryDate?: Date | null; status: DispatchStatus; items: { orderItemId: Types.ObjectId; productId: Types.ObjectId; variantId?: Types.ObjectId | null; quantity: number }[]; approval: { required: boolean; status: string }; createdBy: Types.ObjectId; dispatchNumber: string };
 
 async function loadDispatch(ctx: AuthContext, scope: Scope, id: string) {
   const d = await Dispatch.findById(id).lean<DispatchDoc>();
@@ -246,9 +246,11 @@ export async function updateDispatch(ctx: AuthContext, scope: Scope, id: string,
   }
   if (patch.courier) set.courier = patch.courier;
   if (patch.shippingCharge !== undefined) set.shippingCharge = patch.shippingCharge;
+  const moved = patch.expectedDeliveryDate !== undefined && (patch.expectedDeliveryDate?.getTime() ?? null) !== (d.expectedDeliveryDate?.getTime() ?? null);
   if (patch.expectedDeliveryDate !== undefined) set.expectedDeliveryDate = patch.expectedDeliveryDate;
   if (!Object.keys(set).length) return Dispatch.findById(id).lean();
-  const res = await Dispatch.findOneAndUpdate({ _id: id, status: d.status }, { $set: set }, { returnDocument: "after" }).lean();
+  // A different deliver-by day is reminded again; saving the same day (the edit form always sends it) is not.
+  const res = await Dispatch.findOneAndUpdate({ _id: id, status: d.status }, { $set: set, ...(moved ? { $unset: { reminderSentAt: 1 } } : {}) }, { returnDocument: "after" }).lean();
   if (!res) throw new AppError("TRANSACTION_CONFLICT", "The dispatch changed while you were editing it. Reload and try again.");
   await recordAudit({ actorId: ctx.employeeId, action: "dispatch.update", module: "dispatch", entityType: "Dispatch", entityId: id, before: { partyName: d.partyName, packageCount: d.packageCount }, after: set });
   return res;

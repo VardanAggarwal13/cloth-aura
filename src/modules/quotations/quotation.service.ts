@@ -86,14 +86,17 @@ async function expireIfNeeded<T extends { _id: Types.ObjectId; status: Quotation
 export async function createQuotation(ctx: AuthContext, input: z.infer<typeof quotationCreate>) {
   const cs = await scopeFor(ctx, "customers.customer.read");
   if (!cs) throw forbidden();
-  const customer = await Customer.findById(input.customerId).lean();
+  // Four independent reads: one round trip instead of four in a row.
+  const [customer, enquiryOk, settings, priced] = await Promise.all([
+    Customer.findById(input.customerId).lean(),
+    input.enquiryId ? Enquiry.exists({ _id: input.enquiryId, customerId: input.customerId }) : Promise.resolve(true),
+    getSettings(),
+    buildPricedLines(ctx, input.customerId, input.items),
+  ]);
   if (!customer) throw notFound("Customer");
   await assertAccess(ctx, cs, customer);
-  if (input.enquiryId && !(await Enquiry.exists({ _id: input.enquiryId, customerId: input.customerId })))
-    throw new AppError("VALIDATION_ERROR", "Enquiry does not belong to this customer", [{ field: "enquiryId", message: "Mismatch" }]);
+  if (!enquiryOk) throw new AppError("VALIDATION_ERROR", "Enquiry does not belong to this customer", [{ field: "enquiryId", message: "Mismatch" }]);
 
-  const settings = await getSettings();
-  const priced = await buildPricedLines(ctx, input.customerId, input.items);
   const validUntil = input.validUntil ?? new Date(Date.now() + settings.quotationValidityDays * 86_400_000);
   if (validUntil < new Date()) throw new AppError("VALIDATION_ERROR", "Valid-until must be in the future", [{ field: "validUntil", message: "In the past" }]);
   const quotationNumber = await nextCode("quotation", "QTN");
@@ -112,8 +115,10 @@ export async function createQuotation(ctx: AuthContext, input: z.infer<typeof qu
     createdBy: ctx.employeeId,
   });
   await recordAudit({ actorId: ctx.employeeId, action: "quotation.create", module: "quotations", entityType: "Quotation", entityId: q._id, after: { quotationNumber, grandTotal: priced.totals.grandTotal } });
-  await Promise.all(priced.overrides.map((o) => recordAudit({ actorId: ctx.employeeId, action: "quotation.price_override", module: "quotations", entityType: "Quotation", entityId: q._id, before: { unitPrice: o.from }, after: { unitPrice: o.to, discount: o.discount, product: o.productName }, reason: o.reason })));
-  if (input.enquiryId) await Enquiry.updateOne({ _id: input.enquiryId }, { $addToSet: { quotationIds: q._id } });
+  await Promise.all([
+    ...priced.overrides.map((o) => recordAudit({ actorId: ctx.employeeId, action: "quotation.price_override", module: "quotations", entityType: "Quotation", entityId: q._id, before: { unitPrice: o.from }, after: { unitPrice: o.to, discount: o.discount, product: o.productName }, reason: o.reason })),
+    input.enquiryId ? Enquiry.updateOne({ _id: input.enquiryId }, { $addToSet: { quotationIds: q._id } }) : Promise.resolve(),
+  ]);
   return q.toObject();
 }
 

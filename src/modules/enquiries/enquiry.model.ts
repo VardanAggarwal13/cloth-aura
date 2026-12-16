@@ -59,9 +59,13 @@ const followUpSchema = new Schema(
     result: { type: String, maxlength: 1000 },
     completedAt: Date,
     completedBy: { type: Schema.Types.ObjectId, ref: "Employee" },
+    /** When the "it is coming up" reminder went out. Cleared when the date/time changes so the new time is reminded too. */
+    reminderSentAt: Date,
   },
   { timestamps: true },
 );
+// The reminder job only looks at open follow-ups: a small index.
+followUpSchema.index({ scheduledAt: 1 }, { partialFilterExpression: { status: "pending" } }); // ($exists:false is not allowed in partial indexes)
 followUpSchema.index({ assignedTo: 1, status: 1, scheduledAt: 1 });
 followUpSchema.index({ customerId: 1, createdAt: -1 });
 followUpSchema.index({ enquiryId: 1, createdAt: -1 });
