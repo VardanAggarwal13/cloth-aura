@@ -1,7 +1,11 @@
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
+import { createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
-import { nativeClient } from "@/lib/database/mongo";
+import { after } from "next/server";
+import { Types } from "mongoose";
+import { connectDb, nativeClient } from "@/lib/database/mongo";
+import { removePushSubscription } from "@/modules/push/push.service";
 
 /**
  * Better Auth owns identity + sessions only. Business authorization is the
@@ -37,6 +41,20 @@ export const auth = betterAuth({
       "/sign-in/email": { window: 60, max: 5 },
       "/request-password-reset": { window: 300, max: 3 },
     },
+  },
+  hooks: {
+    // Signing out also stops pop-up reminders on THIS computer: the browser sends its reminder address along with the sign-out
+    // request, so it is one trip, and the removal runs after the response so it never slows sign-out down.
+    before: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== "/sign-out") return;
+      try {
+        const endpoint = ctx.headers?.get("x-push-endpoint");
+        if (!endpoint || endpoint.length > 600) return;
+        const userId = (await getSessionFromCtx(ctx))?.user.id;
+        if (!userId || !Types.ObjectId.isValid(userId)) return;
+        after(async () => { try { await connectDb(); await removePushSubscription(new Types.ObjectId(userId), endpoint); } catch (e) { console.error("[push] sign-out cleanup failed", e); } });
+      } catch { /* never get in the way of signing out */ }
+    }),
   },
   plugins: [nextCookies()],
 });

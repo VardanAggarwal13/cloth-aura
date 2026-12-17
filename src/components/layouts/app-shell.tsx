@@ -15,7 +15,7 @@ import { GlobalSearch } from "@/components/layouts/global-search";
 import { NotificationMenu } from "@/components/layouts/notification-menu";
 import { PushPrompt } from "@/components/layouts/push-prompt";
 import { NAV_EXTRA, NAV_ITEMS, type NavItem } from "@/config/navigation";
-import { forgetPushOnThisBrowser } from "@/hooks/use-push";
+import { PUSH_ENDPOINT_HEADER, takePushEndpointForSignOut } from "@/hooks/use-push";
 import { useUnreadCount } from "@/hooks/use-unread-count";
 import { authClient } from "@/lib/auth/auth-client";
 import { cn } from "@/lib/utils";
@@ -102,8 +102,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   async function logout() {
     if (signingOut) return;
     setSigningOut(true); // the overlay below appears immediately; the sign-out request runs behind it
-    await forgetPushOnThisBrowser(); // while still signed in: this computer stops showing this person's reminders
-    const { error } = await authClient.signOut().catch(() => ({ error: { message: "network" } }));
+    const endpoint = await takePushEndpointForSignOut(); // local and instant; the server drops it inside the sign-out request itself
+    const { error } = await authClient.signOut(endpoint ? { fetchOptions: { headers: { [PUSH_ENDPOINT_HEADER]: endpoint } } } : undefined).catch(() => ({ error: { message: "network" } }));
     if (error) {
       setSigningOut(false);
       toast.error("Could not sign out. Please check your connection and try again.");

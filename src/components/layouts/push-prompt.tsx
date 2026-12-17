@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { BellRing, X } from "lucide-react";
+import { BellRing, Plus, Share, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { pushOptedOut, usePush } from "@/hooks/use-push";
@@ -28,6 +28,11 @@ export function PushPrompt() {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
+    if (push.state === "install") { // iPhone/iPad in Safari: explain how to install the app first (Apple's rule), nothing else can work there
+      if (snoozed()) return;
+      const t = setTimeout(() => setOpen(true), 2500);
+      return () => clearTimeout(t);
+    }
     if (push.state !== "off") return;
     if (Notification.permission === "granted") {
       if (!pushOptedOut()) void push.enable().then((problem) => { if (problem) console.warn("[reminders]", problem); }); // no question needed: permission was already given
@@ -40,7 +45,7 @@ export function PushPrompt() {
   }, [push.state]);
 
   // Turned on (or blocked) some other way, e.g. from the bell menu: the card has nothing left to ask, so it goes away for good.
-  if (open && push.state !== "off") setOpen(false);
+  if (open && push.state !== "off" && push.state !== "install") setOpen(false);
 
   function dismiss(ms: number) {
     snoozeFor(ms);
@@ -56,6 +61,7 @@ export function PushPrompt() {
   }
 
   if (!open) return null;
+  const install = push.state === "install";
   // Rendered at the document root: the header's blur effect would otherwise become the "screen" for a fixed card.
   return createPortal(
     <section
@@ -70,10 +76,17 @@ export function PushPrompt() {
       <div className="flex gap-3.5 pr-8">
         <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-primary/70 text-primary-foreground shadow-md shadow-primary/30"><BellRing className="size-5" /></span>
         <div className="grid gap-1">
-          <p id="push-prompt-title" className="font-heading text-[0.95rem] font-semibold leading-snug tracking-tight">Never miss a due date</p>
-          <p className="text-[0.8rem] leading-relaxed text-muted-foreground">Get a pop-up on this computer before a follow-up, promised payment or dispatch is due, even when the CRM is in another tab.</p>
+          <p id="push-prompt-title" className="font-heading text-[0.95rem] font-semibold leading-snug tracking-tight">{install ? "Get reminders on your iPhone" : "Never miss a due date"}</p>
+          <p className="text-[0.8rem] leading-relaxed text-muted-foreground">{install ? "Apple only allows pop-up reminders for apps added to the Home Screen. It takes a few seconds:" : "Get a pop-up on this computer before a follow-up, promised payment or dispatch is due, even when the CRM is in another tab."}</p>
         </div>
       </div>
+      {install ? (
+        <ol className="grid gap-2.5 rounded-xl border bg-muted/50 px-3.5 py-3 text-[0.8rem] leading-snug">
+          <li className="flex items-center gap-2.5"><span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-[0.7rem] font-bold text-primary-foreground">1</span><span>Tap <Share aria-label="Share" className="mx-0.5 inline size-4 align-text-bottom text-primary" /> <b>Share</b> at the bottom of Safari</span></li>
+          <li className="flex items-center gap-2.5"><span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-[0.7rem] font-bold text-primary-foreground">2</span><span>Choose <Plus aria-label="Plus" className="mx-0.5 inline size-4 align-text-bottom text-primary" /> <b>Add to Home Screen</b>, then <b>Add</b></span></li>
+          <li className="flex items-center gap-2.5"><span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-[0.7rem] font-bold text-primary-foreground">3</span><span>Open <b>Cloth-Aura</b> from your Home Screen, sign in, and turn on reminders</span></li>
+        </ol>
+      ) : (
       <div aria-hidden className="flex items-center gap-3 rounded-xl border bg-muted/50 px-3 py-2.5">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-[0.7rem] font-bold text-primary-foreground">CA</span>
         <span className="grid min-w-0 gap-0.5 leading-tight">
@@ -82,9 +95,16 @@ export function PushPrompt() {
         </span>
         <span className="ml-auto shrink-0 text-[0.65rem] font-medium text-muted-foreground">Example</span>
       </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button className="h-9 px-4 shadow-sm shadow-primary/30 pointer-coarse:h-11" onClick={turnOn} disabled={push.busy}>{push.busy ? "Turning on…" : "Turn on reminders"}</Button>
-        <Button variant="ghost" className="h-9 pointer-coarse:h-11" onClick={() => dismiss(LATER_MS)} disabled={push.busy}>Not now</Button>
+        {install ? (
+          <Button className="h-9 px-4 shadow-sm shadow-primary/30 pointer-coarse:h-11" onClick={() => dismiss(LATER_MS)}>Got it</Button>
+        ) : (
+          <>
+            <Button className="h-9 px-4 shadow-sm shadow-primary/30 pointer-coarse:h-11" onClick={turnOn} disabled={push.busy}>{push.busy ? "Turning on…" : "Turn on reminders"}</Button>
+            <Button variant="ghost" className="h-9 pointer-coarse:h-11" onClick={() => dismiss(LATER_MS)} disabled={push.busy}>Not now</Button>
+          </>
+        )}
         <button type="button" onClick={() => dismiss(NEVER_MS)} disabled={push.busy} className="ml-auto rounded-md px-1 py-1 text-xs text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 pointer-coarse:py-3">Don&apos;t ask again</button>
       </div>
     </section>,

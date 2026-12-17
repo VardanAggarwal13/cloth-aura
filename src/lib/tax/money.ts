@@ -55,5 +55,3 @@ export function splitTax(tax: number, intra: boolean) {
   const cgst = Math.floor(tax / 2);
   return { cgst, sgst: tax - cgst, igst: 0 };
 }
-
-export const GSTIN_STATE_RE = /^\d{2}/;

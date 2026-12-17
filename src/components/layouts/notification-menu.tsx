@@ -105,7 +105,9 @@ export function NotificationMenu() {
           <>
             <DropdownMenuSeparator />
             <div className="px-2 py-1.5">
-              {push.state === "blocked" ? (
+              {push.state === "install" ? (
+                <p className="flex items-start gap-2 text-xs text-muted-foreground"><BellRing className="mt-0.5 size-3.5 shrink-0" /> For pop-up reminders on iPhone or iPad: tap Share, then Add to Home Screen, then open Cloth-Aura from your Home Screen and turn them on there.</p>
+              ) : push.state === "blocked" ? (
                 <p className="flex items-start gap-2 text-xs text-muted-foreground"><BellRing className="mt-0.5 size-3.5 shrink-0" /> Pop-up reminders are blocked in this browser. Allow notifications for this site in the browser settings to get them.</p>
               ) : (
                 <button type="button" disabled={push.busy} onClick={togglePush} className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs font-medium hover:bg-muted disabled:opacity-60">

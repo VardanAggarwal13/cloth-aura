@@ -15,6 +15,20 @@ npm run dev                    # http://localhost:3000
 
 `npm run typecheck` · `npm run lint` · `npm run build`
 
+### Due-date reminders
+
+A scheduler (cron-job.org) calls `GET /api/cron/reminders` every 15 minutes with the header `Authorization: Bearer <CRON_SECRET>`; it creates bell alerts and sends browser pop-ups
+(web push) 30 minutes before timed items, and on the first run of the day for date-only items. Design: `docs/superpowers/specs/2026-12-13-due-date-reminders-design.md`.
+
+| Command | Use |
+|---|---|
+| `npm run reminders:secrets` | Generate `CRON_SECRET` and the VAPID key pair for `.env` / Vercel |
+| `npm run reminders:backfill` | Once, when first deploying: mark already-due items as reminded so old ones do not pop up |
+| `npm run reminders:test-push -- <login-email>` | Send one test pop-up to that person's saved browsers (touches no data) |
+| `npm run db:indexes` | Build the database indexes after a schema change |
+
+Never call the cron route from a local app that points at the live database: it would claim real users' due reminders.
+
 ## What exists today
 
 | Area | Status |
@@ -26,6 +40,7 @@ npm run dev                    # http://localhost:3000
 | Products, categories | done |
 | Pricing (customer-specific prices, discounts, GST preview; no rules engine) | done |
 | Enquiries, follow-ups, payment promises | done |
+| Due-date reminders (bell alerts + browser pop-ups for follow-ups, payment promises, dispatch dates) | done |
 | Quotations, orders, payments (incl. on-account), dispatch, digital samples, tasks, attendance (with location), reports | done |
 | Inventory | removed by client decision (billing software handles it) |
 | Resend email, Sentry error reporting | not wired |

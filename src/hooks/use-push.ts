@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api/client";
 
-/** unsupported = this browser cannot do pop-ups; blocked = the person said "Block" in the browser; off/on = this computer's choice. */
-export type PushState = "checking" | "unsupported" | "blocked" | "off" | "on";
+/** install = iPhone/iPad in Safari: Apple only allows pop-ups for a site added to the Home Screen; unsupported = this browser cannot do pop-ups; blocked = the person said "Block" in the browser; off/on = this computer's choice. */
+export type PushState = "checking" | "unsupported" | "install" | "blocked" | "off" | "on";
 
 const OPT_OUT_KEY = "push-opted-out";
 const CHANGED = "push-state-changed";
@@ -15,24 +15,35 @@ const setOptedOut = (v: boolean) => { try { if (v) localStorage.setItem(OPT_OUT_
 
 const supported = () => typeof window !== "undefined" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
+/** iPhone/iPad (an iPad can pose as a Mac, hence the touch check) that has not been added to the Home Screen yet. */
+function needsHomeScreenInstall() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const installed = (navigator as Navigator & { standalone?: boolean }).standalone === true || window.matchMedia("(display-mode: standalone)").matches;
+  return ios && !installed;
+}
+
 function keyBytes(base64Url: string) {
   const padded = base64Url + "=".repeat((4 - (base64Url.length % 4)) % 4);
   const raw = atob(padded.replace(/-/g, "+").replace(/_/g, "/"));
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
+/** Header that carries this browser's reminder address on the sign-out request (the server removes it there: no extra round trip). */
+export const PUSH_ENDPOINT_HEADER = "x-push-endpoint";
+
 /**
  * Called when someone signs out: this browser stops getting THAT person's reminders (the next person to sign in here is signed up
- * again quietly, if the browser still allows notifications). Best effort and quick: it must never get in the way of signing out.
+ * again quietly, if the browser still allows notifications). Instant and local: it returns this browser's reminder address for the
+ * sign-out request to carry, and lets the browser drop its own subscription in the background. It must never delay signing out.
  */
-export async function forgetPushOnThisBrowser(): Promise<void> {
+export async function takePushEndpointForSignOut(): Promise<string | null> {
   try {
-    if (!supported()) return;
+    if (!supported()) return null;
     const sub = await (await navigator.serviceWorker.getRegistration("/sw.js"))?.pushManager.getSubscription();
-    if (!sub) return;
-    await api("DELETE", "/push/subscription", { endpoint: sub.endpoint }, { timeoutMs: 3000 }).catch(() => undefined);
-    await sub.unsubscribe().catch(() => undefined);
-  } catch { /* ignore */ }
+    if (!sub) return null;
+    void sub.unsubscribe().catch(() => undefined);
+    return sub.endpoint;
+  } catch { return null; }
 }
 
 /** Turning pop-up reminders on or off for THIS browser. The server keeps one saved subscription per browser. */
@@ -42,7 +53,7 @@ export function usePush() {
 
   // Several parts of the page use this hook (bell menu, first-visit prompt); they stay in step through one window event.
   useEffect(() => {
-    if (!supported()) { Promise.resolve().then(() => setState("unsupported")); return; }
+    if (!supported()) { const next = needsHomeScreenInstall() ? "install" : "unsupported"; Promise.resolve().then(() => setState(next)); return; }
     const read = () => navigator.serviceWorker.getRegistration("/sw.js")
       .then((reg) => reg?.pushManager.getSubscription())
       .then((sub) => setState(Notification.permission === "denied" ? "blocked" : sub ? "on" : "off"))

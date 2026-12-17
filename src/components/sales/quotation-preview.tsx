@@ -22,12 +22,6 @@ export interface QuotationDoc {
   bankDetails: string;
 }
 
-export const EMPTY_DOC: QuotationDoc = {
-  seller: { name: "", address: "", phone: "", email: "", gstin: "", state: "" },
-  buyer: { companyName: "", contactName: "", address: "", mobile: "", email: "", gstNumber: "", state: "" },
-  terms: "", bankDetails: "",
-};
-
 /** Which part of the quotation a click on the preview should take you to. */
 export type DocSection = "business" | "customer" | "validity" | "date" | "wording" | "items" | "notes" | "terms" | "bank";
 
