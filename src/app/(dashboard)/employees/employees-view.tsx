@@ -127,12 +127,74 @@ function EmployeeForm({ open, onOpenChange, onSaved }: { open: boolean; onOpenCh
   );
 }
 
+/** Change the roles of an existing employee. Only offered to the Owner; the server enforces it too (roles.role.manage, and nobody can change their own roles). */
+function RolesSheet({ employee, onClose, onSaved }: { employee: EmployeeRow; onClose: () => void; onSaved: () => void }) {
+  const [roles, setRoles] = useState<RoleRow[]>([]);
+  const [selected, setSelected] = useState<string[] | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    Promise.all([api<RoleRow[]>("GET", "/roles"), api<string[]>("GET", `/users/${employee._id}/roles`)])
+      .then(([all, mine]) => { if (!live) return; setRoles(all.data.filter((r) => r.isActive)); setSelected(mine.data.map(String)); })
+      .catch(() => { if (live) { toast.error("Could not load the roles"); onClose(); } });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per employee (the sheet is remounted for each)
+  }, [employee._id]);
+
+  async function save() {
+    if (!selected) return;
+    setSaving(true);
+    try {
+      await api("PUT", `/users/${employee._id}/roles`, { roleIds: selected });
+      toast.success(`Roles updated for ${employee.name}`);
+      onSaved();
+      onClose();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not update the roles");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Sheet open onOpenChange={(o) => { if (!o) onClose(); }}>
+      <SheetContent className="data-[side=right]:w-full overflow-y-auto data-[side=right]:sm:max-w-md">
+        <SheetHeader>
+          <SheetTitle>Roles for {employee.name}</SheetTitle>
+          <SheetDescription>{employee.email}. Changes apply the next time they open a page.</SheetDescription>
+        </SheetHeader>
+        <div className="grid gap-2 px-4">
+          {!selected ? <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading…</p> : roles.map((r) => (
+            <div key={r._id} className="flex items-center gap-2 pointer-coarse:py-1.5">
+              <Checkbox id={`er-${r._id}`} checked={selected.includes(r._id)} onCheckedChange={(c) => setSelected((cur) => (c ? [...(cur ?? []), r._id] : (cur ?? []).filter((x) => x !== r._id)))} />
+              <Label htmlFor={`er-${r._id}`} className="font-normal">{r.name}</Label>
+            </div>
+          ))}
+          {selected && <p className="text-xs text-muted-foreground">With no role, the employee can sign in but can&apos;t access anything.</p>}
+        </div>
+        <SheetFooter className="px-4">
+          <Button className="pointer-coarse:h-11" onClick={save} disabled={!selected || saving}>{saving && <Loader2 className="animate-spin" />} Save roles</Button>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+/** Accounts that are not shown in this list. */
+const HIDDEN_EMAILS = ["vardanaggarwal13@gmail.com"];
+
 export function EmployeesPage({ initial }: { initial?: ListInitialData<EmployeeRow> }) {
   const list = useList<EmployeeRow>("/employees", { initialSort: "name", initial });
   const [open, setOpen] = useState(false);
   const canManage = useCan()("employees.employee.manage");
-  const myId = useMe().user.id;
+  const me = useMe();
+  const myId = me.user.id;
+  // Changing roles later is for the Owner only (the server needs roles.role.manage as well).
+  const canEditRoles = useCan()("roles.role.manage") && me.roles.some((r) => /^owner$/i.test(r.name));
+  const [editRoles, setEditRoles] = useState<EmployeeRow | null>(null);
   const refetch = list.refetch;
+  const rows = useMemo(() => list.rows.filter((e) => !HIDDEN_EMAILS.includes(e.email.toLowerCase())), [list.rows]);
+  const hiddenCount = list.rows.length - rows.length;
 
   const columns = useMemo<AppColumn<EmployeeRow>[]>(() => {
     async function toggle(e: EmployeeRow) {
@@ -155,7 +217,7 @@ export function EmployeesPage({ initial }: { initial?: ListInitialData<EmployeeR
       }
     }
     return [
-    { accessorKey: "name", header: "Employee", cell: ({ row }) => (<div><div className="font-medium">{row.original.name}</div><div className="text-xs text-muted-foreground">{row.original.email}</div></div>) },
+    { accessorKey: "name", header: "Employee", cell: ({ row }) => (<div><div className="flex items-center gap-2 font-medium">{row.original.name}{row.original._id === myId && <Badge className="px-1.5 py-0 text-[10px]">You</Badge>}</div><div className="text-xs text-muted-foreground">{row.original.email}</div></div>) },
     { id: "roles", header: "Roles", cell: ({ row }) => row.original.roles.length ? <div className="flex flex-wrap gap-1">{row.original.roles.map((r) => <Badge key={r.id} variant="outline">{r.name}</Badge>)}</div> : <span className="text-muted-foreground">None</span> },
     {
       id: "attendance",
@@ -175,20 +237,26 @@ export function EmployeesPage({ initial }: { initial?: ListInitialData<EmployeeR
       id: "actions",
       header: "",
       cell: ({ row }) =>
-        canManage && row.original._id !== myId ? (
-          <Button variant="ghost" size="sm" onClick={() => toggle(row.original)}>{row.original.status === "active" ? "Deactivate" : "Reactivate"}</Button>
+        row.original._id === myId ? (
+          <span className="whitespace-nowrap text-xs text-muted-foreground" title="You can't deactivate or change the roles of your own account">Your account</span>
+        ) : canManage || canEditRoles ? (
+          <div className="flex justify-end gap-1">
+            {canEditRoles && <Button variant="ghost" size="sm" className="pointer-coarse:h-11" onClick={() => setEditRoles(row.original)}>Roles</Button>}
+            {canManage && <Button variant="ghost" size="sm" className="pointer-coarse:h-11" onClick={() => toggle(row.original)}>{row.original.status === "active" ? "Deactivate" : "Reactivate"}</Button>}
+          </div>
         ) : null,
     },
     ];
-  }, [canManage, myId, refetch]);
+  }, [canManage, canEditRoles, myId, refetch]);
 
   return (
     <>
       <PageHeader title="Employees" description="Staff accounts. Roles are assigned here; what each role can do is set under Roles & permissions."
         actions={<PermissionGate permission="employees.employee.manage"><Button onClick={() => setOpen(true)}><Plus /> New employee</Button></PermissionGate>} />
       <div className="mb-4"><SearchInput value={list.searchInput} onChange={list.setSearchInput} placeholder="Search name or email" /></div>
-      <DataTable columns={columns} data={list.rows} loading={list.loading} error={list.error} onRetry={list.refetch} page={list.page} totalPages={list.totalPages} total={list.total} onPageChange={list.setPage} pageSize={list.limit} onPageSizeChange={list.setLimit} emptyTitle="No employees found" />
+      <DataTable columns={columns} data={rows} loading={list.loading} error={list.error} onRetry={list.refetch} page={list.page} totalPages={list.totalPages} total={Math.max(0, list.total - hiddenCount)} onPageChange={list.setPage} pageSize={list.limit} onPageSizeChange={list.setLimit} emptyTitle="No employees found" />
       <EmployeeForm open={open} onOpenChange={setOpen} onSaved={list.refetch} />
+      {editRoles && <RolesSheet key={editRoles._id} employee={editRoles} onClose={() => setEditRoles(null)} onSaved={list.refetch} />}
     </>
   );
 }

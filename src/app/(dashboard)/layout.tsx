@@ -5,13 +5,13 @@ import { SessionProvider } from "@/components/common/session-provider";
 import { NavTracker } from "@/components/common/nav-tracker";
 import { Skeleton } from "@/components/ui/skeleton";
 import { connectDb } from "@/lib/database/mongo";
-import { getOptionalAuthContext } from "@/lib/auth/session";
+import { getAuthOutcome } from "@/lib/auth/session";
 import { getMe } from "@/modules/permissions/me";
 
 /** Authoritative server-side session check (the proxy only does an optimistic cookie redirect). */
 async function AuthGate({ children }: { children: ReactNode }) {
-  const ctx = await getOptionalAuthContext();
-  if (!ctx) redirect("/login?expired=1");
+  const { ctx, problem } = await getAuthOutcome();
+  if (!ctx) redirect(problem === "deactivated" ? "/login?deactivated=1" : "/login?expired=1");
   await connectDb();
   const me = await getMe(ctx);
   return (

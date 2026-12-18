@@ -32,11 +32,12 @@ function LoginForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const expired = params.get("expired") === "1";
+  const deactivated = params.get("deactivated") === "1";
 
   // A rejected session cookie is cleared here so the next sign-in starts clean.
   useEffect(() => {
-    if (expired) authClient.signOut().catch(() => undefined);
-  }, [expired]);
+    if (expired || deactivated) authClient.signOut().catch(() => undefined);
+  }, [expired, deactivated]);
 
   const {
     register,
@@ -72,6 +73,11 @@ function LoginForm() {
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate className="grid gap-5">
+      {deactivated && (
+        <p role="alert" className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" /> This account has been switched off. Please ask your administrator to turn it back on.
+        </p>
+      )}
       {expired && (
         <p role="status" className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
           <CircleAlert className="mt-0.5 size-4 shrink-0" /> Your session has ended. Please sign in again.

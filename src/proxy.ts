@@ -15,8 +15,8 @@ export function proxy(request: NextRequest) {
     if (pathname !== "/") url.searchParams.set("next", pathname);
     return NextResponse.redirect(url);
   }
-  // `?expired=1` means the cookie is stale (the server rejected it): let the login page through so the loop ends.
-  if (hasSession && isAuthPage && !request.nextUrl.searchParams.has("expired")) return NextResponse.redirect(new URL("/dashboard", request.url));
+  // `?expired=1` / `?deactivated=1` mean the server rejected the cookie: let the login page through so the loop ends.
+  if (hasSession && isAuthPage && !request.nextUrl.searchParams.has("expired") && !request.nextUrl.searchParams.has("deactivated")) return NextResponse.redirect(new URL("/dashboard", request.url));
   return NextResponse.next();
 }
 

@@ -4,7 +4,7 @@ import { unstable_rethrow } from "next/navigation";
 import { randomUUID } from "node:crypto";
 import { auth } from "./auth";
 import { connectDb } from "@/lib/database/mongo";
-import { forbidden, unauthenticated } from "@/lib/errors/app-error";
+import { AppError, forbidden, unauthenticated } from "@/lib/errors/app-error";
 import type { AuthContext } from "@/modules/permissions/permission.service";
 import { Employee } from "@/modules/employees/employee.model";
 import { loadPermissions, toObjectId } from "@/modules/permissions/permission.service";
@@ -44,12 +44,33 @@ export async function getAuthContext(requestId?: string): Promise<AuthContext> {
  */
 export const getCachedAuthContext = cache(() => getAuthContext());
 
-/** Returns null instead of throwing. */
-export async function getOptionalAuthContext(): Promise<AuthContext | null> {
+/** Why someone is not let in. "deactivated" = the password was right but an administrator switched the account off (or it has no employee profile). */
+const problemOf = (e: unknown): "signed-out" | "deactivated" | null =>
+  !(e instanceof AppError) ? null : e.code === "AUTHENTICATION_REQUIRED" ? "signed-out" : e.code === "PERMISSION_DENIED" ? "deactivated" : null;
+
+export type AuthOutcome = { ctx: AuthContext; problem?: undefined } | { ctx: null; problem: "signed-out" | "deactivated" };
+
+/**
+ * For the page gate. Reports a problem ONLY when the person really cannot come in, and says which kind, so the sign-in page can
+ * tell them the truth. A slow or failed database lookup must never look like a logout: it is retried once, and if it still fails the
+ * error page appears (with Try again) and the login stays.
+ */
+export async function getAuthOutcome(): Promise<AuthOutcome> {
   try {
-    return await getCachedAuthContext();
+    return { ctx: await getCachedAuthContext() };
   } catch (e) {
-    unstable_rethrow(e); // keep Next's request-time signal intact; only real auth failures mean "not signed in"
-    return null;
+    unstable_rethrow(e); // keep Next's request-time signal intact
+    const problem = problemOf(e);
+    if (problem) return { ctx: null, problem };
+    console.error("[auth] session check hit a system error, retrying once", e);
+  }
+  try {
+    await new Promise((r) => setTimeout(r, 300));
+    return { ctx: await getAuthContext() }; // fresh attempt: the cached one above holds the failure
+  } catch (e) {
+    unstable_rethrow(e);
+    const problem = problemOf(e);
+    if (problem) return { ctx: null, problem };
+    throw e;
   }
 }
