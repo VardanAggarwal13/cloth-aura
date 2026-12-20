@@ -36,8 +36,8 @@ export function BuilderLayout({ steps, summary, wide }: { steps: ReactNode; summ
  * The panel that stays in view: the total and the save button first (so they are never scrolled away), then who it is for,
  * the items as a compact list, the GST breakdown and the other details.
  */
-export function BuilderSummary({ title, icon, customer, items, facts, estimate, totalLabel, error, busy, saveLabel, onSave, onCancel }: {
-  title: string; icon: ReactNode; customer: { name: string; lines?: (string | undefined)[]; badge?: string } | null; items: PreviewLine[]; facts: { label: string; value: ReactNode }[];
+export function BuilderSummary({ title, icon, customer, items, plainText, facts, estimate, totalLabel, error, busy, saveLabel, onSave, onCancel }: {
+  title: string; icon: ReactNode; customer: { name: string; lines?: (string | undefined)[]; badge?: string } | null; items: PreviewLine[]; /** Set (even to "") when the order is typed as plain text: shows it instead of the product list and hides the GST breakdown. */ plainText?: string; facts: { label: string; value: ReactNode }[];
   estimate: LineEstimate | null; totalLabel: string; error: string | null; busy: boolean; saveLabel: string; onSave: () => void; onCancel: () => void;
 }) {
   const qty = items.reduce((a, i) => a + i.quantity, 0);
@@ -47,7 +47,7 @@ export function BuilderSummary({ title, icon, customer, items, facts, estimate, 
         <p className="flex items-center gap-2 text-sm font-medium opacity-90 [&_svg]:size-4">{icon} {title}</p>
         <p className="mt-3 text-xs uppercase tracking-wide opacity-75">{totalLabel}</p>
         <p className="text-3xl font-bold tabular-nums leading-tight">{estimate ? formatINR(estimate.grandTotal) : "—"}</p>
-        <p className="mt-0.5 text-xs opacity-80">{items.length ? `${items.length} product${items.length === 1 ? "" : "s"} · ${qty} piece${qty === 1 ? "" : "s"} · GST included` : "Add a customer and products to see the total"}</p>
+        <p className="mt-0.5 text-xs opacity-80">{plainText !== undefined ? (estimate ? "Total as entered" : "Enter the order amount to see the total") : items.length ? `${items.length} product${items.length === 1 ? "" : "s"} · ${qty} piece${qty === 1 ? "" : "s"} · GST included` : "Add a customer and products to see the total"}</p>
         <div className="mt-4 grid gap-2">
           <Button size="lg" variant="secondary" className="w-full font-semibold" onClick={onSave} disabled={busy}>{busy && <Loader2 className="animate-spin" />} {saveLabel}</Button>
           <Button variant="ghost" className="w-full text-primary-foreground hover:bg-white/10 hover:text-primary-foreground" onClick={onCancel} disabled={busy}>Cancel</Button>
@@ -71,7 +71,9 @@ export function BuilderSummary({ title, icon, customer, items, facts, estimate, 
 
         <section className="border-t pt-4">
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Items</h3>
-          {items.length ? (
+          {plainText !== undefined ? (
+            plainText.trim() ? <p className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words text-sm">{plainText.trim()}</p> : <p className="flex items-start gap-2 text-sm text-muted-foreground"><StickyNote className="mt-0.5 size-4 shrink-0" /> What you type appears here.</p>
+          ) : items.length ? (
             <ul className="grid max-h-72 gap-2.5 overflow-y-auto pr-1">
               {items.map((it, i) => (
                 <li key={i} className="flex items-start justify-between gap-3 text-sm">
@@ -86,7 +88,7 @@ export function BuilderSummary({ title, icon, customer, items, facts, estimate, 
           ) : <p className="flex items-start gap-2 text-sm text-muted-foreground"><StickyNote className="mt-0.5 size-4 shrink-0" /> Products you add appear here.</p>}
         </section>
 
-        {estimate && (
+        {estimate && plainText === undefined && (
           <dl className="grid gap-1.5 border-t pt-4 text-sm">
             <div className="flex justify-between"><dt className="text-muted-foreground">Items total</dt><dd className="tabular-nums">{formatINR(estimate.subtotal)}</dd></div>
             {estimate.discountTotal > 0 && <div className="flex justify-between"><dt className="text-muted-foreground">Discount</dt><dd className="tabular-nums text-emerald-700">− {formatINR(estimate.discountTotal)}</dd></div>}

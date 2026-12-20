@@ -29,7 +29,7 @@ interface Item extends DocLine { _id: string; cancelledQuantity?: number; dispat
 interface Order {
   _id: string; orderNumber: string; status: string; paymentStatus: string; customerId: string; customerType: "B2B" | "B2C";
   customerSnapshot?: { name?: string; companyName?: string; mobile?: string; gstNumber?: string };
-  items: Item[]; subtotal: number; discountTotal: number; taxTotal: number; grandTotal: number; paidAmount: number; outstandingAmount: number;
+  items: Item[]; itemsText?: string; subtotal: number; discountTotal: number; taxTotal: number; grandTotal: number; paidAmount: number; outstandingAmount: number;
   notes?: string; holdReason?: string; cancelReason?: string; expectedDeliveryDate?: string; confirmedAt?: string; createdAt: string; assignedToName?: string; quotationId?: string;
   payments: (EditablePayment & { refundedAmount: number; status: string })[];
   reminders: (Omit<EditablePromise, "customerId"> & { purpose: string; status: string; paymentId?: string })[];
@@ -176,17 +176,27 @@ export function OrderDetailPage({ initial }: { initial?: Order }) {
 
         <TabsContent value="items" className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <section className="rounded-2xl border bg-card p-5">
-            <LinesTable lines={o.items} extra={o.status === "draft" ? undefined : [
-              { header: "Sent", cell: (l) => (l as Item).dispatchedQuantity ?? 0 },
-              { header: "Delivered", cell: (l) => (l as Item).deliveredQuantity ?? 0 },
-            ]} />
-            <TotalsBlock rows={[
-              { label: "Subtotal", value: o.subtotal },
-              ...(o.discountTotal ? [{ label: "Discount", value: -o.discountTotal }] : []),
-              { label: "GST", value: o.taxTotal },
-              { label: "Total", value: o.grandTotal, bold: true },
-            ]} />
-            <p className="mt-2 text-xs text-muted-foreground">Prices are locked in when the order is created. Later price changes never alter this order.</p>
+            {o.items.length === 0 ? (
+              <>
+                <h2 className="mb-2 text-sm font-semibold">What was ordered</h2>
+                <p className="whitespace-pre-wrap break-words text-sm">{o.itemsText}</p>
+                <TotalsBlock rows={[{ label: "Order amount", value: o.grandTotal, bold: true }]} />
+              </>
+            ) : (
+              <>
+                <LinesTable lines={o.items} extra={o.status === "draft" ? undefined : [
+                  { header: "Sent", cell: (l) => (l as Item).dispatchedQuantity ?? 0 },
+                  { header: "Delivered", cell: (l) => (l as Item).deliveredQuantity ?? 0 },
+                ]} />
+                <TotalsBlock rows={[
+                  { label: "Subtotal", value: o.subtotal },
+                  ...(o.discountTotal ? [{ label: "Discount", value: -o.discountTotal }] : []),
+                  { label: "GST", value: o.taxTotal },
+                  { label: "Total", value: o.grandTotal, bold: true },
+                ]} />
+                <p className="mt-2 text-xs text-muted-foreground">Prices are locked in when the order is created. Later price changes never alter this order.</p>
+              </>
+            )}
           </section>
           <section className="rounded-2xl border bg-card p-5">
             <h2 className="mb-3 text-sm font-semibold">Details</h2>

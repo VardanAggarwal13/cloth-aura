@@ -26,7 +26,11 @@ import { CANCELLABLE, ORDER_STATUSES, assertTransition, fulfillmentSummary, type
 
 export const orderCreate = z.object({
   customerId: objectId,
-  items: z.array(lineRequest).min(1).max(200),
+  /** Product lines (priced from the catalogue). Leave empty and use `itemsText` to record the order as plain text. */
+  items: z.array(lineRequest).max(200).default([]),
+  /** Free-hand text of what was ordered, with `orderAmount` (paise) as the order total. */
+  itemsText: z.string().trim().min(1).max(4000).optional(),
+  orderAmount: z.number().int().min(0).max(100_000_000_000).optional(),
   notes: z.string().trim().max(2000).optional(),
   expectedDeliveryDate: z.coerce.date().optional(),
   source: z.enum(LEAD_SOURCES).default("phone"),
@@ -34,6 +38,8 @@ export const orderCreate = z.object({
 });
 export const orderPatch = z.object({
   items: z.array(lineRequest).min(1).max(200),
+  itemsText: z.string().trim().min(1).max(4000),
+  orderAmount: z.number().int().min(0).max(100_000_000_000),
   notes: z.string().trim().max(2000).nullable(),
   expectedDeliveryDate: z.coerce.date().nullable(),
 }).partial();
@@ -72,6 +78,8 @@ const STATUS_WORD: Record<string, string> = { ready_for_dispatch: "packed", on_h
 function announceOrder(ctx: AuthContext, o: Announced, title: string, message: string, type: string, extraKeys: string[] = []) {
   after(() => notifyRoles(["orders.order.confirm", ...extraKeys], [o.assignedTo as string, o.createdBy as string], { title, message, type, entityType: "Order", entityId: o._id as string }, ctx.employeeId));
 }
+/** A plain-text order has no lines and no GST: the amount typed is the whole total. */
+const textTotals = (amount = 0) => ({ subtotal: amount, discountTotal: 0, taxableTotal: amount, taxTotal: 0, grandTotal: amount });
 const toItem = (l: SnapshotLine) => ({ ...l, override: l.override ? { ...l.override, by: new Types.ObjectId(l.override.by) } : undefined });
 
 async function auditOverrides(ctx: AuthContext, orderId: Types.ObjectId, overrides: { productName: string; from: number; to: number; discount: number; reason: string }[]) {
@@ -80,7 +88,9 @@ async function auditOverrides(ctx: AuthContext, orderId: Types.ObjectId, overrid
 
 export async function createOrder(ctx: AuthContext, input: z.infer<typeof orderCreate>, from?: { quotationId: Types.ObjectId; lines: SnapshotLine[]; enquiryId?: Types.ObjectId }) {
   // The customer lookup and the pricing do not depend on each other: run them together.
-  const pricing = from ? null : buildPricedLines(ctx, input.customerId, input.items);
+  if (!from && !input.items.length && !input.itemsText) throw new AppError("VALIDATION_ERROR", "Write what was ordered", [{ field: "itemsText", message: "Required" }]);
+  const priced_ = !from && input.items.length > 0;
+  const pricing = priced_ ? buildPricedLines(ctx, input.customerId, input.items) : null;
   pricing?.catch(() => undefined);
   const customer = await loadCustomerForOrder(ctx, input.customerId);
   let assignedTo: Types.ObjectId = ctx.employeeId;
@@ -90,9 +100,9 @@ export async function createOrder(ctx: AuthContext, input: z.infer<typeof orderC
     assignedTo = new Types.ObjectId(input.assignedTo);
   }
   // Quotation conversion reuses the quoted (already server-priced) snapshots; direct orders are priced now.
-  const priced = from ? { lines: from.lines, overrides: [] as never[] } : await pricing!;
+  const priced = from ? { lines: from.lines, overrides: [] as never[] } : pricing ? await pricing : { lines: [] as SnapshotLine[], overrides: [] as never[] };
   const lines = priced.lines;
-  const totals = lines.reduce((a, l) => ({ subtotal: a.subtotal + l.quantity * l.unitPrice, discountTotal: a.discountTotal + l.discountAmount, taxableTotal: a.taxableTotal + l.taxableValue, taxTotal: a.taxTotal + l.taxAmount, grandTotal: a.grandTotal + l.lineTotal }), { subtotal: 0, discountTotal: 0, taxableTotal: 0, taxTotal: 0, grandTotal: 0 });
+  const totals = !lines.length ? textTotals(input.orderAmount) : lines.reduce((a, l) => ({ subtotal: a.subtotal + l.quantity * l.unitPrice, discountTotal: a.discountTotal + l.discountAmount, taxableTotal: a.taxableTotal + l.taxableValue, taxTotal: a.taxTotal + l.taxAmount, grandTotal: a.grandTotal + l.lineTotal }), { subtotal: 0, discountTotal: 0, taxableTotal: 0, taxTotal: 0, grandTotal: 0 });
   const orderNumber = await nextCode("order", "ORD");
   const order = await Order.create({
     orderNumber,
@@ -101,6 +111,7 @@ export async function createOrder(ctx: AuthContext, input: z.infer<typeof orderC
     quotationId: from?.quotationId,
     customerSnapshot: snapshotOf(customer),
     items: lines.map(toItem),
+    ...(!lines.length ? { itemsText: input.itemsText } : {}),
     ...totals,
     outstandingAmount: 0,
     status: "draft",
@@ -187,6 +198,11 @@ export async function updateOrder(ctx: AuthContext, scope: Scope, id: string, pa
     const t = priced.totals;
     Object.assign(order, { subtotal: t.subtotal, discountTotal: t.discountTotal, taxableTotal: t.taxableTotal, taxTotal: t.taxTotal, grandTotal: t.grandTotal });
     await auditOverrides(ctx, order._id, priced.overrides);
+  }
+  else if (!order.items.length && (patch.itemsText !== undefined || patch.orderAmount !== undefined)) {
+    // A plain-text order: only the text and the amount change.
+    if (patch.itemsText !== undefined) order.itemsText = patch.itemsText;
+    Object.assign(order, textTotals(patch.orderAmount ?? order.grandTotal));
   }
   if (patch.notes !== undefined) order.notes = patch.notes ?? undefined;
   if (patch.expectedDeliveryDate !== undefined) order.expectedDeliveryDate = patch.expectedDeliveryDate ?? undefined;
@@ -291,10 +307,11 @@ export const MANUAL_STATUSES = ["processing", "ready_for_dispatch", "dispatched"
 
 /** Moves a confirmed order forward by hand (processing -> packed -> dispatched -> delivered). Follows the same lifecycle rules as everything else. */
 export async function setOrderStatus(ctx: AuthContext, scope: Scope, id: string, status: (typeof MANUAL_STATUSES)[number], reason?: string) {
-  const order = await loadScoped<{ status: OrderStatus }>(Order, id, scope, ctx, "Order");
+  const order = await loadScoped<{ status: OrderStatus; items: unknown[] }>(Order, id, scope, ctx, "Order");
   assertTransition(order.status, status);
   // Packed / dispatched / delivered are real shipments: they go through the dispatch records so the Dispatches page shows them.
-  if (status === "ready_for_dispatch" || status === "dispatched" || status === "delivered") {
+  // A plain-text order has no product lines to ship, so its status is simply moved (below).
+  if (order.items.length && (status === "ready_for_dispatch" || status === "dispatched" || status === "delivered")) {
     const moved = await advanceOrderShipment(ctx, scope, id, status === "ready_for_dispatch" ? "packed" : status);
     if (moved) announceOrder(ctx, moved as Announced, "Order status changed", `${(moved as Announced).orderNumber} is now ${STATUS_WORD[status] ?? status}`, "order.status");
     return moved;
@@ -321,9 +338,10 @@ export async function deleteDraftOrder(ctx: AuthContext, scope: Scope, id: strin
 
 /** Re-prices today's rules into a fresh draft (old prices are never reused). */
 export async function duplicateOrder(ctx: AuthContext, scope: Scope, id: string) {
-  const o = await loadScoped<{ customerId: Types.ObjectId; items: { productId: Types.ObjectId; variantId?: Types.ObjectId | null; quantity: number }[]; notes?: string }>(Order, id, scope, ctx, "Order");
+  const o = await loadScoped<{ customerId: Types.ObjectId; items: { productId: Types.ObjectId; variantId?: Types.ObjectId | null; quantity: number }[]; itemsText?: string; grandTotal: number; notes?: string }>(Order, id, scope, ctx, "Order");
   return createOrder(ctx, {
     customerId: String(o.customerId),
+    ...(o.items.length ? {} : { itemsText: o.itemsText, orderAmount: o.grandTotal }),
     items: o.items.map((i) => ({ productId: String(i.productId), variantId: i.variantId ? String(i.variantId) : null, quantity: i.quantity })),
     notes: o.notes,
     source: "phone",

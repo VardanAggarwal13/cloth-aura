@@ -43,7 +43,9 @@ const orderSchema = new Schema(
       billingAddress: addressSnapshot,
       shippingAddress: addressSnapshot,
     },
-    items: { type: [itemSchema], validate: [(v: unknown[]) => v.length >= 1 && v.length <= 200, "An order needs 1-200 lines"] },
+    items: { type: [itemSchema], validate: [(v: unknown[]) => v.length <= 200, "An order can have at most 200 lines"] },
+    /** What was ordered, typed as plain text (record only: no product records). Used when the order has no product lines. */
+    itemsText: { type: String, maxlength: 4000 },
     subtotal: { type: Number, required: true },
     discountTotal: { type: Number, default: 0 },
     taxableTotal: { type: Number, required: true },
@@ -74,6 +76,9 @@ const orderSchema = new Schema(
   },
   { timestamps: true },
 );
+orderSchema.pre("validate", function () {
+  if (!this.items?.length && !this.itemsText?.trim()) this.invalidate("itemsText", "Write what was ordered");
+});
 orderSchema.index({ orderNumber: 1 }, { unique: true });
 orderSchema.index({ customerId: 1, createdAt: -1 });
 orderSchema.index({ status: 1, createdAt: -1 });

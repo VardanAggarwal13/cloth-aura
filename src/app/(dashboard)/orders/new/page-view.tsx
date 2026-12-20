@@ -12,7 +12,7 @@ import type { PickerOption } from "@/components/common/search-select";
 import { FormField } from "@/components/forms/form-field";
 import { BuilderLayout, BuilderStep, BuilderSummary } from "@/components/sales/builder-parts";
 import { ApiError, api } from "@/lib/api/client";
-import { paiseToRupeesInput } from "@/lib/format";
+import { paiseToRupeesInput, rupeesToPaise } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 interface FullCustomer extends CustomerLike {
@@ -36,6 +36,10 @@ export function OrderBuilder({ editId }: { editId?: string }) {
   const [lines, setLines] = useState<LineDraft[]>([newLine()]);
   const [estimate, setEstimate] = useState<LineEstimate | null>(null);
   const [previewLines, setPreviewLines] = useState<(PreviewLine | null)[]>([]);
+  // The team types what was ordered as plain text. Only an older draft that already has product lines keeps the product table.
+  const [itemsText, setItemsText] = useState("");
+  const [amount, setAmount] = useState("");
+  const [legacy, setLegacy] = useState(false);
   const [delivery, setDelivery] = useState("");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
@@ -49,12 +53,15 @@ export function OrderBuilder({ editId }: { editId?: string }) {
     if (!editId) return;
     let live = true;
     api<{ orderNumber: string; status: string; customerId: string; customerSnapshot?: { name?: string; companyName?: string; mobile?: string }; notes?: string; expectedDeliveryDate?: string;
+      itemsText?: string; grandTotal: number;
       items: { productId: string; variantId?: string | null; productName: string; sku?: string; quantity: number; unitPrice: number; discountAmount?: number; taxRate?: number; priceSource?: string; description?: string }[] }>("GET", `/orders/${editId}`).then((r) => {
       if (!live) return;
       const o = r.data;
       if (o.status !== "draft") return setLoadError("Only a draft order can be edited.");
       setOrderNumber(o.orderNumber);
       setCustomer({ id: o.customerId, label: o.customerSnapshot?.companyName || o.customerSnapshot?.name || "Customer", hint: o.customerSnapshot?.mobile });
+      if (o.items.length) setLegacy(true);
+      else { setItemsText(o.itemsText ?? ""); setAmount(o.grandTotal ? paiseToRupeesInput(o.grandTotal) : ""); }
       setLines(o.items.map((i) => ({
         ...newLine(), product: { id: i.productId, label: i.productName, hint: i.sku, hasVariants: !!i.variantId } as LineDraft["product"], variantId: i.variantId ?? null, quantity: String(i.quantity),
         overridePrice: i.priceSource === "manual_override" ? paiseToRupeesInput(i.unitPrice) : "", discount: i.discountAmount ? paiseToRupeesInput(i.discountAmount) : "",
@@ -78,16 +85,25 @@ export function OrderBuilder({ editId }: { editId?: string }) {
   async function save() {
     setError(null);
     if (!customer) return setError("Choose a customer.");
-    const { items, error: lineError } = toLineRequests(lines);
-    if (lineError) return setError(lineError);
+    let body: Record<string, unknown>;
+    if (legacy) {
+      const { items, error: lineError } = toLineRequests(lines);
+      if (lineError) return setError(lineError);
+      body = { items };
+    } else {
+      if (!itemsText.trim()) return setError("Write what the customer ordered.");
+      const paise = amount.trim() ? rupeesToPaise(amount) : 0;
+      if (paise === null) return setError("Enter the order amount as a number, like 12500 or 12500.50.");
+      body = { itemsText: itemsText.trim(), orderAmount: paise };
+    }
     setBusy(true);
     try {
       if (editId) {
-        await api("PATCH", `/orders/${editId}`, { items, notes: notes.trim() || null, expectedDeliveryDate: delivery ? new Date(delivery + "T12:00:00").toISOString() : null });
+        await api("PATCH", `/orders/${editId}`, { ...body, notes: notes.trim() || null, expectedDeliveryDate: delivery ? new Date(delivery + "T12:00:00").toISOString() : null });
         router.push("/orders");
         return;
       }
-      const r = await api<{ _id: string }>("POST", "/orders", { customerId: customer.id, items, notes: notes.trim() || undefined, expectedDeliveryDate: delivery ? new Date(delivery + "T12:00:00").toISOString() : undefined });
+      const r = await api<{ _id: string }>("POST", "/orders", { customerId: customer.id, ...body, notes: notes.trim() || undefined, expectedDeliveryDate: delivery ? new Date(delivery + "T12:00:00").toISOString() : undefined });
       router.push(`/orders/${r.data._id}`);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not create the order");
@@ -95,6 +111,8 @@ export function OrderBuilder({ editId }: { editId?: string }) {
     }
   }
 
+  const paise = amount.trim() ? rupeesToPaise(amount) : 0;
+  const textEstimate: LineEstimate | null = paise === null ? null : { subtotal: paise, discountTotal: 0, taxableTotal: paise, taxTotal: 0, grandTotal: paise };
   const done = previewLines.filter((l): l is PreviewLine => !!l);
   return (
     <>
@@ -118,8 +136,19 @@ export function OrderBuilder({ editId }: { editId?: string }) {
                 )}
               </div>
             </BuilderStep>
-            <BuilderStep n={2} icon={<Package />} title="Items" hint="Search products, set quantity. Prices fill in automatically.">
-              <LineItemsEditor customerId={customerId} lines={lines} onChange={setLines} hideSummary onEstimate={(e, l) => { setEstimate(e); setPreviewLines(l); }} />
+            <BuilderStep n={2} icon={<Package />} title="Products" hint={legacy ? "Search products, set quantity. Prices fill in automatically." : "Type what the customer ordered, in your own words. This is a record only."}>
+              {legacy ? (
+                <LineItemsEditor customerId={customerId} lines={lines} onChange={setLines} hideSummary onEstimate={(e, l) => { setEstimate(e); setPreviewLines(l); }} />
+              ) : (
+                <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+                  <FormField label="What was ordered" htmlFor="o-items" required hint={`${itemsText.length}/4000`}>
+                    <Textarea id="o-items" rows={6} maxLength={4000} placeholder={"e.g. 10 cotton shirts (blue, size M)\n5 pairs formal trousers"} value={itemsText} onChange={(e) => setItemsText(e.target.value)} />
+                  </FormField>
+                  <FormField label="Order amount (₹)" htmlFor="o-amount" hint="Optional. The total for this order; payments are recorded against it.">
+                    <Input id="o-amount" inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} />
+                  </FormField>
+                </div>
+              )}
             </BuilderStep>
             <BuilderStep n={3} icon={<CalendarDays />} title="Delivery & notes" hint="Both optional.">
               <div className="grid items-start gap-5 sm:grid-cols-2">
@@ -144,9 +173,10 @@ export function OrderBuilder({ editId }: { editId?: string }) {
         }
         summary={
           <BuilderSummary
-            title="Order summary" icon={<ShoppingBag />} totalLabel="Order total" estimate={estimate} error={error} busy={busy} saveLabel={editId ? "Save changes" : "Save draft order"} onSave={save} onCancel={() => router.back()}
+            title="Order summary" icon={<ShoppingBag />} totalLabel="Order total" estimate={legacy ? estimate : textEstimate} error={error} busy={busy} saveLabel={editId ? "Save changes" : "Save draft order"} onSave={save} onCancel={() => router.back()}
             customer={customer ? { name: c?.companyName || c?.name || customer.label, badge: c?.customerType, lines: [[c?.mobile, c?.email].filter(Boolean).join(" · ") || customer.hint, addr ? `${addr.city}, ${addr.state}` : undefined] } : null}
             items={done}
+            plainText={legacy ? undefined : itemsText}
             facts={[...(delivery ? [{ label: "Expected delivery", value: niceDate(delivery) }] : []), ...(notes.trim() ? [{ label: "Notes", value: <span className="line-clamp-3 whitespace-pre-wrap">{notes.trim()}</span> }] : [])]}
           />
         }
