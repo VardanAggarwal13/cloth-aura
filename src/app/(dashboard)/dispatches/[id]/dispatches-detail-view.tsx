@@ -9,16 +9,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/common/page-header";
 import { PermissionGate } from "@/components/common/session-provider";
 import { KeyValue } from "@/components/common/stat-card";
-import { StatusBadge } from "@/components/common/status-badge";
 import {
   DeleteDispatchDialog,
-  DispatchStatusDialog,
+  DispatchBadge,
   EditDispatchDialog,
-  ReviewDialog,
-  ShipDialog,
+  MarkDoneDialog,
   canDeleteDispatch,
   canEditDispatch,
-  type DispatchAction,
+  isDispatchDone,
+  isDispatchOpen,
 } from "@/components/sales/dispatch-dialogs";
 import { useFetch } from "@/hooks/use-fetch";
 import { formatDate, formatDateTime } from "@/lib/format";
@@ -29,18 +28,16 @@ interface Dispatch {
   /** Direct dispatch (no order): who it goes to and how many packages. */
   customerId?: string | null; partyName?: string; packageCount?: number; expectedDeliveryDate?: string;
   items: { productName?: string; sku?: string; quantity: number }[];
-  approval: { required: boolean; status: string; reason?: string; decidedAt?: string };
   courier?: { provider?: string; trackingNumber?: string; trackingUrl?: string };
   dispatchedAt?: string; deliveredAt?: string; failureReason?: string; createdAt: string;
   history?: { status: string; at: string; note?: string }[];
 }
 
-const STEPS = ["Created", "Approved", "Packed", "Dispatched", "Delivered"];
-const RANK: Record<string, number> = { draft: 0, pending_approval: 0, approved: 1, packed: 2, dispatched: 3, delivered: 4 };
+const STEPS = ["Created", "Done"];
 
-/** Where the shipment is, as five steps. */
+/** Where the shipment is: created, then done. */
 function Progress({ status }: { status: string }) {
-  const at = RANK[status];
+  const at = isDispatchDone(status) ? 1 : 0;
   return (
     <ol className="flex items-start" aria-label="Shipment progress">
       {STEPS.map((label, i) => {
@@ -66,7 +63,7 @@ export function DispatchDetailPage({ initial }: { initial?: Dispatch }) {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { data: d, loading, error, refetch } = useFetch<Dispatch>(`/dispatches/${id}`, { initial });
-  const [act, setAct] = useState<DispatchAction | null>(null);
+  const [finishing, setFinishing] = useState(false);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -75,34 +72,26 @@ export function DispatchDetailPage({ initial }: { initial?: Dispatch }) {
   if (!d) return null;
 
   const pieces = d.items.reduce((a, i) => a + i.quantity, 0);
-  const closed = d.status === "failed" || d.status === "cancelled";
+  const closed = !isDispatchOpen(d.status) && !isDispatchDone(d.status); // older records that were failed or cancelled
   const direct = !d.orderId; // entered on the dispatches page: a party and a package count, no order lines
   return (
     <>
       <PageHeader back={{ label: "Dispatches", href: "/dispatches" }}
         title={d.dispatchNumber}
-        badge={<StatusBadge status={d.status} />}
+        badge={<DispatchBadge status={d.status} />}
         description={d.orderNumber ? `Shipment for order ${d.orderNumber}` : d.partyName ? `Shipment to ${d.partyName}` : undefined}
         actions={
           <>
             <PermissionGate permission="dispatch.dispatch.create">
               {canEditDispatch(d.status) && <Button variant="outline" onClick={() => setEditing(true)}><Pencil className="size-4" /> Edit</Button>}
               {canDeleteDispatch(d) && <Button variant="outline" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => setDeleting(true)}><Trash2 className="size-4" /> Delete</Button>}
-              {d.status === "draft" && <Button onClick={() => setAct("submit")}>Submit</Button>}
-              {["pending_approval", "approved", "packed", "draft"].includes(d.status) && <Button variant="outline" onClick={() => setAct("cancel")}>Cancel dispatch</Button>}
-            </PermissionGate>
-            <PermissionGate permission="dispatch.dispatch.approve">
-              {d.status === "pending_approval" && <Button onClick={() => setAct("review")}>Review &amp; decide</Button>}
             </PermissionGate>
             <PermissionGate permission="dispatch.dispatch.execute">
-              {d.status === "approved" && <Button onClick={() => setAct("pack")}>Mark packed</Button>}
-              {d.status === "packed" && <Button onClick={() => setAct("ship")}>Mark dispatched</Button>}
-              {d.status === "dispatched" && (<><Button variant="outline" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => setAct("fail")}>Delivery failed</Button><Button onClick={() => setAct("deliver")}>Mark delivered</Button></>)}
+              {isDispatchOpen(d.status) && <Button onClick={() => setFinishing(true)}>Mark done</Button>}
             </PermissionGate>
           </>
         }
       />
-      {d.status === "pending_approval" && <p className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-sm dark:border-amber-800 dark:bg-amber-950/40">Waiting for approval from someone who holds the “Approve dispatches” permission.</p>}
       {d.status === "failed" && <p className="mb-5 rounded-2xl border border-red-300 bg-red-50 p-3.5 text-sm dark:border-red-800 dark:bg-red-950/40">Delivery failed{d.failureReason ? `: ${d.failureReason}` : "."}{d.orderId ? " The quantities can be dispatched again." : ""}</p>}
 
       <section className={cn(card, "mb-5")}>
@@ -112,7 +101,7 @@ export function DispatchDetailPage({ initial }: { initial?: Dispatch }) {
             : <div><p className="text-xs text-muted-foreground">Order</p><Link href={`/orders/${d.orderId}`} className="text-base font-semibold text-primary hover:underline">{d.orderNumber ?? "View order"}</Link></div>}
           <div><p className="text-xs text-muted-foreground">{direct ? "Packages" : "Pieces"}</p><p className="text-base font-semibold tabular-nums">{direct ? d.packageCount ?? 0 : pieces}</p></div>
           <div><p className="text-xs text-muted-foreground">Deliver by</p><p className="text-base font-semibold">{formatDate(d.expectedDeliveryDate) || "—"}</p></div>
-          <div><p className="text-xs text-muted-foreground">{d.deliveredAt ? "Delivered" : "Dispatched"}</p><p className="text-base font-semibold">{formatDateTime(d.deliveredAt ?? d.dispatchedAt)}</p></div>
+          <div><p className="text-xs text-muted-foreground">Done</p><p className="text-base font-semibold">{formatDateTime(d.deliveredAt)}</p></div>
         </div>
         {!closed && <div className="mt-6 border-t pt-5"><Progress status={d.status} /></div>}
       </section>
@@ -146,13 +135,11 @@ export function DispatchDetailPage({ initial }: { initial?: Dispatch }) {
           <section className={card}>
             <Title icon={Truck}>Shipment details</Title>
             <KeyValue items={[
-              { label: "Approval", value: d.approval.required ? <StatusBadge status={d.approval.status} /> : "Not required" },
               { label: "Courier", value: d.courier?.provider },
               { label: "Deliver by", value: formatDate(d.expectedDeliveryDate) },
               { label: "Tracking", value: d.courier?.trackingUrl ? <a className="inline-flex items-center gap-1 text-primary hover:underline" href={d.courier.trackingUrl} target="_blank" rel="noreferrer">{d.courier.trackingNumber ?? "Track"}<ExternalLink className="size-3" /></a> : d.courier?.trackingNumber },
               { label: "Created", value: formatDateTime(d.createdAt) },
-              { label: "Dispatched", value: formatDateTime(d.dispatchedAt) },
-              { label: "Delivered", value: formatDateTime(d.deliveredAt) },
+              { label: "Done", value: formatDateTime(d.deliveredAt) },
               ...(d.failureReason ? [{ label: "Failure", value: d.failureReason }] : []),
             ]} />
           </section>
@@ -173,9 +160,7 @@ export function DispatchDetailPage({ initial }: { initial?: Dispatch }) {
       </div>
       {editing && <EditDispatchDialog dispatch={d} onClose={() => setEditing(false)} onSaved={refetch} />}
       {deleting && <DeleteDispatchDialog dispatch={d} onClose={() => setDeleting(false)} onDeleted={() => router.push("/dispatches")} />}
-      {act === "review" && <ReviewDialog id={id} number={d.dispatchNumber} orderNumber={d.orderNumber} partyName={d.partyName} onClose={() => setAct(null)} onDone={refetch} />}
-      {act === "ship" && <ShipDialog dispatch={d} onClose={() => setAct(null)} onDone={refetch} />}
-      {act && act !== "ship" && act !== "review" && <DispatchStatusDialog dispatch={d} action={act} onClose={() => setAct(null)} onDone={refetch} />}
+      {finishing && <MarkDoneDialog dispatch={d} onClose={() => setFinishing(false)} onDone={refetch} />}
     </>
   );
 }

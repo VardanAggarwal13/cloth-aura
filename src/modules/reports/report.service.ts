@@ -164,7 +164,7 @@ export async function dashboardOverview(ctx: AuthContext) {
     orderFilter ? Order.countDocuments({ ...orderFilter, status: { $in: SALES_STATUSES }, confirmedAt: { $gte: monthStart } }) : null,
     orderFilter ? Order.aggregate<{ t: number }>([{ $match: { ...orderFilter, status: { $in: SALES_STATUSES }, confirmedAt: { $gte: monthStart } } }, { $group: { _id: null, t: { $sum: "$grandTotal" } } }]) : null,
     payScope && orderFilter ? Order.aggregate<{ t: number }>([{ $match: { ...orderFilter, status: { $in: SALES_STATUSES } } }, { $group: { _id: null, t: { $sum: "$outstandingAmount" } } }]) : null,
-    dispScope ? Dispatch.countDocuments({ status: { $in: ["pending_approval", "approved", "packed"] } }) : null,
+    dispScope ? Dispatch.countDocuments({ status: { $in: ["draft", "pending_approval", "approved", "packed", "dispatched"] } }) : null,
     prodScope ? Product.countDocuments({ status: "active" }) : null,
     empScope ? Employee.countDocuments({ status: "active" }) : null,
   ]);
@@ -206,13 +206,12 @@ export async function paymentOverview(ctx: AuthContext, scope: Scope) {
 /** What needs attention right now, limited to the caller's own scope. */
 export async function pendingActivities(ctx: AuthContext) {
   const now = new Date();
-  const [enqScope, taskScope, dispScope, orderScope] = await Promise.all(["enquiries.enquiry.read", "tasks.task.read", "dispatch.dispatch.read", "orders.order.read"].map((k) => scopeFor(ctx, k)));
-  const [overdueFollowUps, dueToday, overdueTasks, dispatchesAwaiting, ordersOnHold] = await Promise.all([
+  const [enqScope, taskScope, orderScope] = await Promise.all(["enquiries.enquiry.read", "tasks.task.read", "orders.order.read"].map((k) => scopeFor(ctx, k)));
+  const [overdueFollowUps, dueToday, overdueTasks, ordersOnHold] = await Promise.all([
     enqScope ? FollowUp.countDocuments({ ...(await scopeFilter(ctx, enqScope)), status: "pending", scheduledAt: { $lt: now } }) : null,
     enqScope ? FollowUp.countDocuments({ ...(await scopeFilter(ctx, enqScope)), status: "pending", scheduledAt: { $gte: now, $lte: new Date(startOfDay().getTime() + 86_400_000) } }) : null,
     taskScope ? Task.countDocuments({ ...(await scopeFilter(ctx, taskScope)), status: { $in: ["pending", "in_progress"] }, dueAt: { $lt: now } }) : null,
-    dispScope ? Dispatch.countDocuments({ status: "pending_approval" }) : null,
     orderScope ? Order.countDocuments({ ...(await scopeFilter(ctx, orderScope)), status: "on_hold" }) : null,
   ]);
-  return { overdueFollowUps, followUpsDueToday: dueToday, overdueTasks, dispatchesAwaitingApproval: dispatchesAwaiting, ordersOnHold };
+  return { overdueFollowUps, followUpsDueToday: dueToday, overdueTasks, ordersOnHold };
 }

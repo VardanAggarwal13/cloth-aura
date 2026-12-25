@@ -5,8 +5,6 @@ import { recordAudit } from "@/modules/audit/audit.service";
 import type { AuthContext } from "@/modules/permissions/permission.service";
 
 export const settingsSchema = z.object({
-  /** When true, dispatches cannot be finalized until an authorized employee approves them. */
-  dispatchApprovalRequired: z.boolean(),
   /** Credit control is disabled initially (decision ADR-04). */
   creditEnabled: z.boolean(),
   /** MOQ is only enforced where an MOQ is configured (ADR-03). */
@@ -37,7 +35,6 @@ export type Settings = z.infer<typeof settingsSchema>;
 export const settingsPatchSchema = settingsSchema.partial().strict();
 
 export const DEFAULT_SETTINGS: Settings = {
-  dispatchApprovalRequired: true,
   creditEnabled: false,
   moqEnforcement: true,
   defaultCurrency: "INR",

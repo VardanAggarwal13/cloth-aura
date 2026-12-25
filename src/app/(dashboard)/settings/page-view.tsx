@@ -21,25 +21,24 @@ import { writeUrlParams } from "@/lib/nav/url-state";
 import { cn } from "@/lib/utils";
 
 interface Settings {
-  dispatchApprovalRequired: boolean; creditEnabled: boolean; moqEnforcement: boolean;
+  creditEnabled: boolean; moqEnforcement: boolean;
   businessName: string; businessState: string; businessGstin: string; businessAddress: string; businessPhone?: string; businessEmail?: string; businessBankDetails?: string; quotationTerms?: string; quotationValidityDays: number;
   defaultCurrency: string; businessTimezone: string;
   notificationRetentionDays: number; notificationOff: Record<string, string[]>; menuOrder: string[]; menuHidden: string[];
 }
 interface RoleRow { _id: string; name: string; isActive?: boolean; userCount?: number }
-type Toggle = "dispatchApprovalRequired" | "moqEnforcement" | "creditEnabled";
+type Toggle = "moqEnforcement" | "creditEnabled";
 type Form = Record<"businessName" | "businessState" | "businessGstin" | "businessAddress" | "businessPhone" | "businessEmail" | "businessBankDetails" | "quotationTerms" | "quotationValidityDays", string>;
 
 const SECTIONS: { id: string; label: string; hint: string; icon: LucideIcon }[] = [
   { id: "business", label: "Business profile", hint: "Name, GSTIN, address, contact", icon: Building2 },
   { id: "quotations", label: "Quotations & payments", hint: "Validity, terms, bank details", icon: FileText },
-  { id: "operations", label: "Operations", hint: "Dispatch, minimums, credit", icon: Truck },
+  { id: "operations", label: "Operations", hint: "Minimums, credit", icon: Truck },
   { id: "menu", label: "Sidebar menu", hint: "Order and visibility of links", icon: ListOrdered },
   { id: "notifications", label: "Notifications", hint: "Who is told what, and for how long", icon: Bell },
 ];
 
 const TOGGLES: Record<Toggle, { title: string; description: string }> = {
-  dispatchApprovalRequired: { title: "Require dispatch approval", description: "A dispatch can’t be packed or shipped until someone with the “Approve dispatches” permission approves it." },
   moqEnforcement: { title: "Enforce minimum order quantities", description: "Only applies where a minimum is set on a product or variant." },
   creditEnabled: { title: "Customer credit limits", description: "Off by default. When on, orders for customers who have a credit limit are blocked at confirmation if they would exceed it." },
 };
@@ -294,7 +293,6 @@ export default function SettingsPage() {
 
           {tab === "operations" && (
             <>
-              <Panel icon={Truck} title="Dispatch" description="How goods leave the showroom.">{toggleRow("dispatchApprovalRequired")}</Panel>
               <Panel icon={ShoppingCart} title="Orders & credit" description="Rules applied when an order is confirmed.">{toggleRow("creditEnabled")}</Panel>
               <p className="flex items-center gap-2 px-1 text-xs text-muted-foreground"><Info className="size-3.5 shrink-0" /> These switches save as soon as you change them.</p>
             </>

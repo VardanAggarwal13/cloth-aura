@@ -67,7 +67,7 @@ export function DispatchCreateDialog({ orderId, items, open, onOpenChange, onSav
               </div>
             );
           })}
-          <FormField label="Courier" htmlFor="dsp-courier" hint="Optional. Tracking details can be added when it ships."><Input id="dsp-courier" value={provider} onChange={(e) => setProvider(e.target.value)} /></FormField>
+          <FormField label="Courier" htmlFor="dsp-courier" hint="Optional. Tracking details can be added by editing the dispatch."><Input id="dsp-courier" value={provider} onChange={(e) => setProvider(e.target.value)} /></FormField>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </div>
         <DialogFooter><Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button><Button onClick={save} disabled={busy}>{busy && <Loader2 className="animate-spin" />} Create dispatch</Button></DialogFooter>

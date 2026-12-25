@@ -90,7 +90,7 @@ export function DirectDispatchDialog({ open, onOpenChange, onSaved }: { open: bo
           <FormField label="Deliver by" htmlFor="dsp-deliver-by" hint="The date these packages have to reach the party.">
             <Input id="dsp-deliver-by" type="date" value={deliverBy} onChange={(e) => setDeliverBy(e.target.value)} />
           </FormField>
-          <FormField label="Courier" htmlFor="dsp-direct-courier" hint="Optional. Tracking details can be added when it ships.">
+          <FormField label="Courier" htmlFor="dsp-direct-courier" hint="Optional. Tracking details can be added by editing the dispatch.">
             <Input id="dsp-direct-courier" value={provider} onChange={(e) => setProvider(e.target.value)} />
           </FormField>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

@@ -6,8 +6,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { ActionDialog } from "@/components/common/action-dialog";
+import { StatusBadge } from "@/components/common/status-badge";
 import { SearchSelect, type PickerOption } from "@/components/common/search-select";
 import { customerOption, type CustomerLike } from "@/components/common/customer-picker";
 import { FormField } from "@/components/forms/form-field";
@@ -27,9 +27,14 @@ export interface DispatchRecordLike {
   courier?: { provider?: string; trackingNumber?: string; trackingUrl?: string };
 }
 
-export type DispatchAction = "submit" | "review" | "pack" | "ship" | "deliver" | "fail" | "cancel";
+/** A dispatch is either still open ("Pending") or done. "Done" is stored as "delivered"; older records may sit in other in-between states. */
+export const isDispatchDone = (status: string) => status === "delivered";
+export const isDispatchOpen = (status: string) => !["delivered", "failed", "cancelled"].includes(status);
+export function DispatchBadge({ status }: { status: string }) {
+  return <StatusBadge status={isDispatchDone(status) ? "delivered" : isDispatchOpen(status) ? "pending" : status} label={isDispatchDone(status) ? "Done" : isDispatchOpen(status) ? "Pending" : undefined} />;
+}
 
-export const canEditDispatch = (status: string) => !["delivered", "failed", "cancelled"].includes(status);
+export const canEditDispatch = isDispatchOpen;
 export const canDeleteDispatch = (d: { orderId?: string | null; status: string }) =>
   !d.orderId || !["dispatched", "delivered"].includes(d.status);
 
@@ -40,176 +45,17 @@ function toDateInput(d?: string) {
   return Number.isNaN(dt.getTime()) ? "" : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(dt);
 }
 
-/** Confirmation dialog for simple status transitions (submit / pack / deliver / fail / cancel). */
-export function DispatchStatusDialog({
-  dispatch,
-  action,
-  onClose,
-  onDone,
-}: {
-  dispatch: Pick<DispatchRecordLike, "_id" | "orderId">;
-  action: Exclude<DispatchAction, "review" | "ship">;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const post = async (path: string, body?: unknown) => {
-    await api("POST", `/dispatches/${dispatch._id}/${path}`, body);
-    onDone();
-  };
-  const COPY: Record<
-    Exclude<DispatchAction, "review" | "ship">,
-    { title: string; desc: string; cta: string; reason?: string; destructive?: boolean; run: (r: string) => Promise<void> }
-  > = {
-    submit: {
-      title: "Submit for approval",
-      desc: "Sends this draft dispatch into the approval/packing workflow.",
-      cta: "Submit",
-      run: async () => { await post("submit-for-approval"); toast.success("Submitted for approval"); },
-    },
-    pack: {
-      title: "Mark as packed",
-      desc: "The goods are packed and ready to hand to the courier.",
-      cta: "Mark packed",
-      run: async () => { await post("mark-packed"); toast.success("Marked as packed"); },
-    },
-    deliver: {
-      title: "Mark as delivered",
-      desc: "The customer received this shipment.",
-      cta: "Mark delivered",
-      run: async () => { await post("mark-delivered", {}); toast.success("Marked as delivered"); },
-    },
-    fail: {
-      title: "Delivery failed",
-      desc: dispatch.orderId ? "The quantities can be dispatched again." : "The delivery is recorded as failed.",
-      cta: "Record failure",
-      destructive: true,
-      reason: "What went wrong?",
-      run: async (r) => { await post("mark-failed", { reason: r }); toast.success("Failure recorded"); },
-    },
-    cancel: {
-      title: "Cancel dispatch",
-      desc: dispatch.orderId ? "Releases the quantities for a new dispatch." : "The shipment is called off.",
-      cta: "Cancel dispatch",
-      destructive: true,
-      run: async () => { await post("cancel", {}); toast.success("Dispatch cancelled"); },
-    },
-  };
-  const cfg = COPY[action];
+/** Confirms that a dispatch has gone out. This is the only step after creating one. */
+export function MarkDoneDialog({ dispatch, onClose, onDone }: { dispatch: Pick<DispatchRecordLike, "_id" | "dispatchNumber" | "orderId">; onClose: () => void; onDone: () => void }) {
   return (
     <ActionDialog
       open
       onOpenChange={(o) => { if (!o) onClose(); }}
-      title={cfg.title}
-      description={cfg.desc}
-      confirmLabel={cfg.cta}
-      destructive={cfg.destructive}
-      reasonLabel={cfg.reason}
-      onConfirm={cfg.run}
+      title={`Mark ${dispatch.dispatchNumber} as done`}
+      description={dispatch.orderId ? "The goods have gone out. The order's sent and delivered counts are updated." : "The goods have gone out to the party."}
+      confirmLabel="Mark done"
+      onConfirm={async () => { await api("POST", `/dispatches/${dispatch._id}/mark-done`); toast.success("Marked as done"); onDone(); }}
     />
-  );
-}
-
-/** Captures courier & tracking details when marking a dispatch as sent. */
-export function ShipDialog({
-  dispatch,
-  onClose,
-  onDone,
-}: {
-  dispatch: Pick<DispatchRecordLike, "_id" | "courier">;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [provider, setProvider] = useState(dispatch.courier?.provider ?? "");
-  const [tracking, setTracking] = useState(dispatch.courier?.trackingNumber ?? "");
-  const key = useState(() => crypto.randomUUID())[0];
-  return (
-    <ActionDialog
-      open
-      onOpenChange={(o) => { if (!o) onClose(); }}
-      title="Mark as dispatched"
-      description="The shipment is recorded as sent. This can’t be repeated: a second click is ignored safely."
-      confirmLabel="Mark dispatched"
-      onConfirm={async () => {
-        await api(
-          "POST",
-          `/dispatches/${dispatch._id}/mark-dispatched`,
-          { courier: { ...(provider.trim() ? { provider: provider.trim() } : {}), ...(tracking.trim() ? { trackingNumber: tracking.trim() } : {}) } },
-          { headers: { "Idempotency-Key": key } },
-        );
-        toast.success("Dispatched");
-        onDone();
-      }}
-    >
-      <div className="grid gap-3">
-        <FormField label="Courier" htmlFor="ship-courier">
-          <Input id="ship-courier" value={provider} onChange={(e) => setProvider(e.target.value)} />
-        </FormField>
-        <FormField label="Tracking number" htmlFor="ship-track">
-          <Input id="ship-track" value={tracking} onChange={(e) => setTracking(e.target.value)} />
-        </FormField>
-      </div>
-    </ActionDialog>
-  );
-}
-
-/** Approves or rejects a dispatch waiting on approval. */
-export function ReviewDialog({
-  id,
-  number,
-  orderNumber,
-  partyName,
-  onClose,
-  onDone,
-}: {
-  id: string;
-  number: string;
-  orderNumber?: string;
-  partyName?: string;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  async function decide(kind: "approve" | "reject") {
-    setError(null);
-    if (kind === "reject" && reason.trim().length < 3) return setError("Please give a reason for rejecting.");
-    setBusy(kind);
-    try {
-      await api("POST", `/dispatches/${id}/${kind}`, kind === "reject" ? { reason: reason.trim() } : { reason: reason.trim() || undefined });
-      toast.success(kind === "approve" ? "Dispatch approved" : "Dispatch rejected");
-      onClose();
-      onDone();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not record the decision");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Dispatch approval</DialogTitle>
-          <DialogDescription>Check the shipment, then approve it or send it back with a reason.</DialogDescription>
-        </DialogHeader>
-        <div className="grid grid-cols-2 gap-3 rounded-2xl bg-muted/40 p-4 text-sm">
-          <div><p className="text-xs text-muted-foreground">Dispatch</p><p className="font-semibold">{number}</p></div>
-          <div><p className="text-xs text-muted-foreground">{orderNumber ? "Order" : "Party"}</p><p className="font-semibold">{orderNumber ?? partyName ?? "—"}</p></div>
-        </div>
-        <div className="grid gap-1.5">
-          <label htmlFor="appr-reason" className="text-sm font-medium">Reason <span className="font-normal text-muted-foreground">(optional when approving)</span></label>
-          <Textarea id="appr-reason" rows={4} maxLength={300} placeholder="Add a note for the team" value={reason} onChange={(e) => setReason(e.target.value)} />
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        </div>
-        <div className="flex items-center justify-end gap-2">
-          <Button variant="outline" className="text-destructive hover:bg-destructive/10 hover:text-destructive" disabled={!!busy} onClick={() => decide("reject")}>Reject</Button>
-          <Button disabled={!!busy} onClick={() => decide("approve")}>Approve</Button>
-        </div>
-      </DialogContent>
-    </Dialog>
   );
 }
 

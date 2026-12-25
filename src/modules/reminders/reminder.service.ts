@@ -73,9 +73,9 @@ async function remindDispatches(now: Date) {
   }).sort({ expectedDeliveryDate: 1 }).limit(REMINDER_BATCH).select("dispatchNumber orderId partyName createdBy expectedDeliveryDate").lean<DispatchDoc[]>();
   if (!due.length) return { sent: 0, pushed: 0 };
 
-  const [orders, approvers] = await Promise.all([
+  const [orders, handlers] = await Promise.all([
     Order.find({ _id: { $in: due.flatMap((d) => (d.orderId ? [d.orderId] : [])) } }).select("orderNumber customerSnapshot").lean<{ _id: Types.ObjectId; orderNumber: string; customerSnapshot?: { name?: string; companyName?: string } }[]>(),
-    usersWithPermission("dispatch.dispatch.approve"),
+    usersWithPermission("dispatch.dispatch.execute"),
   ]);
   const orderOf = new Map(orders.map((o) => [String(o._id), o]));
   let sent = 0;
@@ -87,7 +87,7 @@ async function remindDispatches(now: Date) {
     const who = o?.customerSnapshot?.companyName || o?.customerSnapshot?.name || d.partyName || "a party";
     const title = "Dispatch due";
     const body = `${d.dispatchNumber} for ${who}${o ? ` (${o.orderNumber})` : ""} is due to be delivered ${whenText(d.expectedDeliveryDate, false, now)}`;
-    const recipients = await notify([d.createdBy, ...approvers], { title, message: body, type: "dispatch.reminder", entityType: "Dispatch", entityId: d._id });
+    const recipients = await notify([d.createdBy, ...handlers], { title, message: body, type: "dispatch.reminder", entityType: "Dispatch", entityId: d._id });
     sent++;
     pushed += await sendPush(recipients, { title, body, url: `/dispatches/${d._id}`, tag: `dispatch-${d._id}` });
   });

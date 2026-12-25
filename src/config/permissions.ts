@@ -77,8 +77,7 @@ export const PERMISSION_CATALOGUE: PermissionDef[] = [
 
   def("dispatch", "dispatch", "read", "View dispatches"),
   def("dispatch", "dispatch", "create", "Create dispatches"),
-  def("dispatch", "dispatch", "approve", "Approve dispatches"),
-  def("dispatch", "dispatch", "execute", "Mark dispatched / delivered"),
+  def("dispatch", "dispatch", "execute", "Mark dispatches done"),
 
   def("tasks", "task", "read", "View tasks"),
   def("tasks", "task", "manage", "Manage tasks"),

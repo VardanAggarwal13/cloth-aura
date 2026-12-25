@@ -51,7 +51,7 @@ export async function dashboardHome(ctx: AuthContext, days: number) {
     count(Enquiry, eF && { ...eF, createdAt: between(prevFrom, from) }),
     sum(oF, [from, now]),
     sum(oF, [prevFrom, from]),
-    dScope ? Dispatch.countDocuments({ status: { $in: ["pending_approval", "approved", "packed"] } }) : null,
+    dScope ? Dispatch.countDocuments({ status: { $in: ["draft", "pending_approval", "approved", "packed", "dispatched"] } }) : null,
     dScope ? Dispatch.countDocuments({ createdAt: between(from, now) }) : null,
     dScope ? Dispatch.countDocuments({ createdAt: between(prevFrom, from) }) : null,
     count(Order, oF && { ...oF, createdAt: between(from, now) }),
@@ -90,14 +90,12 @@ export async function dashboardHome(ctx: AuthContext, days: number) {
   // "Things waiting on you" that are not follow-ups (follow-ups and payments have their own cards).
   const endOfToday = new Date(startOfDay().getTime() + DAY);
   const pendingBlock = (async () => {
-  const [awaiting, draftQuotes] = await Promise.all([
-    dScope ? Dispatch.countDocuments({ status: "pending_approval" }) : 0,
+  const [draftQuotes] = await Promise.all([
     qF ? Quotation.find({ ...qF, status: "draft" }).sort({ createdAt: -1 }).limit(2).select("quotationNumber customerSnapshot createdAt").lean() : [],
   ]);
   const cust = (c?: { companyName?: string; name?: string }) => c?.companyName || c?.name || "customer";
 
   return [
-    ...(awaiting ? [{ type: "dispatch", title: "Dispatch Approval Required", at: now, href: "/dispatches", badge: awaiting }] : []),
     ...draftQuotes.map((q) => ({ type: "quotation", title: `Send Quotation to ${cust(q.customerSnapshot)}`, at: q.createdAt, href: "/quotations", badge: 0 })),
   ].slice(0, 5);
   })();
